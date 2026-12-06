@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Formant
+GenericName=Vocal Processor
+Comment=Real-time microphone processing with a virtual microphone output
+Exec=formant
+Icon=formant
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=microphone;voice;noise;autotune;vst;
+StartupWMClass=formant
