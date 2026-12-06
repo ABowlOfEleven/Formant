@@ -133,6 +133,26 @@ installs Formant in `Program Files`. Both keep config and presets in
 
 ### Linux
 
+Download `Formant-<version>-linux-x86_64.tar.gz` from the
+[Releases](https://github.com/ABowlOfEleven/Formant/releases) page. Unpack it
+and run the install script. It installs for your user, in `~/.local`, and needs
+no root rights.
+
+```sh
+tar -xzf Formant-*-linux-x86_64.tar.gz
+cd Formant-*-linux-x86_64
+./install.sh
+```
+
+`./uninstall.sh` removes Formant again. Add `--purge` to delete config and
+presets too. You can also run `./formant` from the unpacked folder with no
+install.
+
+The archive is built on Debian 12. It needs glibc 2.36 or newer and PipeWire
+0.3.49 or newer. Debian 12, Ubuntu 24.04, Fedora 40, and current Arch and
+openSUSE Tumbleweed meet this. For the links in Setup and for message boxes,
+install `xdg-utils` and `zenity` if your desktop does not have them.
+
 With Nix, build the package from a checkout:
 
 ```sh
@@ -143,8 +163,9 @@ nix-build -E 'with import <nixpkgs> { }; callPackage ./packaging/nix/package.nix
 In a NixOS configuration, add the same `callPackage` expression to
 `environment.systemPackages`.
 
-On other distributions, build with cargo. You need the PipeWire development
-files, `pkg-config` and `clang` (for bindgen).
+To build from source on other distributions, use cargo. You need the PipeWire
+development files, `pkg-config` and `clang` (for bindgen).
+`packaging/build-linux-tarball.sh` builds the release archive in `dist/`.
 
 ```sh
 cargo build --release -p formant

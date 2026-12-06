@@ -10,7 +10,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-and-test:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,3 +26,42 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+  linux:
+    runs-on: ubuntu-latest
+    # The same image as the release build. See release.yml for the reason.
+    container: debian:12
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config \
+            libpipewire-0.3-dev clang libclang-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace --all-targets
+
+      - name: Test
+        run: cargo test --workspace
+
+      # Makes sure the release archive still builds. The archive of each run
+      # is kept for a short time, so a change can be tried on a real machine.
+      - name: Build the release archive
+        run: packaging/build-linux-tarball.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: formant-linux-x86_64
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          retention-days: 14

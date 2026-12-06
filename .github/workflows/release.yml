@@ -1,0 +1,89 @@
+name: Release
+
+# Builds the Linux archive for a version tag and attaches it to the GitHub
+# release of that tag. If the release does not exist, it is made as a draft.
+#
+#   git tag v1.2.3 && git push origin v1.2.3
+#
+# The Windows MSI and portable zip are built with the scripts in packaging/
+# and are attached to the same release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build, for example v1.2.3"
+        required: true
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    # Debian 12 has glibc 2.36 and PipeWire 0.3.65. A binary built here runs
+    # on that and on everything newer. A build on a new distribution does not
+    # start on an older one.
+    container: debian:12
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config \
+            libpipewire-0.3-dev clang libclang-dev
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check that the tag matches the version in Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "v$version" != "$TAG" ]; then
+            echo "Tag $TAG does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: cargo test --workspace --release --locked
+
+      - name: Build the release archive
+        run: packaging/build-linux-tarball.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: formant-linux-x86_64
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: formant-linux-x86_64
+          path: dist
+
+      - name: Attach the archive to the release
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag \
+              --title "Formant ${TAG#v}" \
+              --notes "See CHANGELOG.md for the changes in this version."
+          fi
+          gh release upload "$TAG" dist/* --clobber

@@ -13,6 +13,8 @@ Changelog. The project uses semantic versioning.
 - On Linux, Formant makes its own virtual microphone ("Formant Virtual
   Microphone"). No virtual cable is necessary.
 - A Nix package and a development shell in `packaging/nix`.
+- A Linux release archive (`Formant-<version>-linux-x86_64.tar.gz`) with an
+  install script. A GitHub workflow builds it for each version tag.
 
 ### Fixed
 

@@ -6,7 +6,9 @@ contributions are welcome.
 ## Setup
 
 Formant is a Rust workspace. You need a recent stable Rust toolchain. Formant
-runs on Windows only, so you also need a Windows machine.
+runs on Windows and on Linux, and you can develop on either one. On Linux you
+also need the PipeWire development files, `pkg-config` and `clang`. With Nix,
+`nix-shell packaging/nix/shell.nix` gives you all of them.
 
 ```sh
 cargo test                              # core DSP, engine, and preset tests
@@ -21,7 +23,7 @@ depend on that core.
 ## Before you open a pull request
 
 1. Run `cargo test` and `cargo build --workspace`. Make sure both pass. CI runs
-   the same two commands on Windows.
+   the same two commands on Windows and on Linux.
 2. Run `cargo fmt`.
 3. Keep `cargo clippy` clean.
 4. Match the surrounding style. Keep public text and code comments in plain ASCII
@@ -33,7 +35,7 @@ depend on that core.
 
 Open an issue. Give the steps to reproduce the problem, the result that you
 expected, and the result that you got. If the app crashed, attach the log from
-`%APPDATA%\Formant\log.txt`.
+`%APPDATA%\Formant\log.txt` (Windows) or `~/.config/formant/log.txt` (Linux).
 
 ## License
 
