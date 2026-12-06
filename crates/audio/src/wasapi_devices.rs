@@ -1,4 +1,4 @@
-//! WASAPI endpoint enumeration and lookup.
+//! WASAPI endpoint enumeration and lookup (Windows).
 //!
 //! This is the part of the audio layer we can validate without playing or
 //! capturing any audio - enough to confirm the COM plumbing works and to locate
@@ -15,24 +15,7 @@ use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Variant::VT_LPWSTR;
 
-/// Capture (input) or render (output) endpoints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Direction {
-    Capture,
-    Render,
-}
-
-/// A discovered audio endpoint.
-#[derive(Debug, Clone)]
-pub struct DeviceInfo {
-    /// Stable endpoint id (what we persist to reselect a device across runs).
-    pub id: String,
-    /// Human-readable name shown in the UI.
-    pub name: String,
-    pub direction: Direction,
-    /// Whether this is the current Windows default for its direction.
-    pub is_default: bool,
-}
+use crate::devices::{DeviceInfo, Direction};
 
 /// Create the system device enumerator. Requires COM to be initialized on the
 /// calling thread (hold a [`crate::com::ComGuard`]).
@@ -96,15 +79,6 @@ pub fn list_all_states(direction: Direction) -> Result<Vec<(String, &'static str
     Ok(out)
 }
 
-/// Find the first endpoint whose name contains `needle` (case-insensitive).
-/// Used to locate the virtual-cable sink (e.g. "Voicemeeter" / "CABLE Input").
-pub fn find_by_name(direction: Direction, needle: &str) -> Result<Option<DeviceInfo>> {
-    let needle = needle.to_lowercase();
-    Ok(list(direction)?
-        .into_iter()
-        .find(|d| d.name.to_lowercase().contains(&needle)))
-}
-
 /// Resolve an endpoint by its stable id string. Used by the audio threads,
 /// which receive ids (Send) rather than COM pointers and re-resolve the device
 /// inside their own COM apartment.
@@ -159,65 +133,14 @@ pub fn friendly_name(device: &IMMDevice) -> Result<String> {
     }
 }
 
-/// A virtual audio cable Formant can route its processed output into, so other
-/// apps read it as a microphone. Until Formant ships its own driver, one of these
-/// has to be installed.
-#[derive(Debug, Clone, Copy)]
-pub struct VirtualCable {
-    /// Product name shown to the user.
-    pub name: &'static str,
-    /// Fragment of the render-endpoint name that identifies it (the device
-    /// Formant plays into). Matched case-insensitively.
-    pub render_hint: &'static str,
-    /// Where to download it.
-    pub url: &'static str,
-}
-
-/// Virtual cables Formant recognizes, in the order we recommend them.
-pub const KNOWN_CABLES: &[VirtualCable] = &[
-    VirtualCable {
-        name: "VB-CABLE",
-        render_hint: "CABLE Input",
-        url: "https://vb-audio.com/Cable/",
-    },
-    VirtualCable {
-        name: "VoiceMeeter",
-        render_hint: "VoiceMeeter Input",
-        url: "https://vb-audio.com/Voicemeeter/",
-    },
-    VirtualCable {
-        name: "Virtual Audio Cable",
-        render_hint: "Virtual Audio Cable",
-        url: "https://vac.muzychenko.net/",
-    },
-];
-
-/// The first recognized virtual cable whose render endpoint appears in the given
-/// list of render-device names, if any. Pure, so it is unit-testable.
-pub fn detect_cable(render_devices: &[String]) -> Option<&'static VirtualCable> {
-    KNOWN_CABLES.iter().find(|cable| {
-        let hint = cable.render_hint.to_lowercase();
-        render_devices.iter().any(|d| d.to_lowercase().contains(&hint))
+/// The system default endpoint for a direction, as a [`DeviceInfo`].
+pub fn default_info(direction: Direction) -> Result<DeviceInfo> {
+    let e = enumerator()?;
+    let device = default_device(&e, direction)?;
+    Ok(DeviceInfo {
+        id: device_id(&device)?,
+        name: friendly_name(&device)?,
+        direction,
+        is_default: true,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detects_vb_cable_by_render_name() {
-        let devices = vec![
-            "Speakers (Realtek)".to_string(),
-            "CABLE Input (VB-Audio Virtual Cable)".to_string(),
-        ];
-        assert_eq!(detect_cable(&devices).map(|c| c.name), Some("VB-CABLE"));
-    }
-
-    #[test]
-    fn no_cable_when_only_real_devices() {
-        let devices = vec!["Speakers (Realtek)".to_string(), "Sound Blaster".to_string()];
-        assert!(detect_cable(&devices).is_none());
-        assert!(detect_cable(&[]).is_none());
-    }
 }

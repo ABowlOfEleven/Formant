@@ -29,9 +29,8 @@ fn resolve_one(direction: Direction, query: &str) -> Result<Option<Resolved>> {
 
 /// The system default endpoint for a direction.
 fn default_resolved(direction: Direction) -> Result<Resolved> {
-    let e = devices::enumerator()?;
-    let dev = devices::default_device(&e, direction)?;
-    Ok(Resolved { id: devices::device_id(&dev)?, name: devices::friendly_name(&dev)? })
+    let info = devices::default_info(direction)?;
+    Ok(Resolved { id: info.id, name: info.name })
 }
 
 /// The friendly name of the system default device for a direction, if any.

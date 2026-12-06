@@ -1,8 +1,13 @@
-//! Global hotkeys via `GetAsyncKeyState` polling.
+//! Global hotkeys by polling the key state.
 //!
 //! Polling reads global key state regardless of focus and needs no window or
 //! message loop, so it works headless and supports hold-detection for
-//! push-to-talk (which `RegisterHotKey` can't do - it only fires on press).
+//! push-to-talk (which a "hotkey pressed" event API cannot do).
+//!
+//! The key state comes from the platform module: `GetAsyncKeyState` on Windows,
+//! the kernel input devices (evdev) on Linux. A binding is stored as a Windows
+//! virtual-key code on every system, so the config file means the same thing
+//! everywhere; the Linux module translates.
 //!
 //! Bindings live in [`SharedBindings`] (lock-free atomics) so the UI can rebind
 //! or clear keys live while the listener runs.
@@ -13,7 +18,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use formant_core::{Bindings, Controls};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+#[cfg(target_os = "linux")]
+use crate::keys_linux as keys;
+#[cfg(windows)]
+use crate::keys_windows as keys;
 
 const UNBOUND: i32 = -1;
 
@@ -104,21 +113,19 @@ fn from_i32(v: i32) -> Option<u16> {
     }
 }
 
-#[inline]
-fn key_down(vk: i32) -> bool {
-    // High bit set => key is currently down.
-    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
-}
-
 /// Scan for the first currently-pressed key (skipping mouse buttons), for
 /// "press a key to bind" capture in the UI. Returns its virtual-key code.
 pub fn first_pressed_key() -> Option<u16> {
-    for vk in 0x08..=0xFEi32 {
-        if key_down(vk) {
-            return Some(vk as u16);
-        }
-    }
-    None
+    keys::Snapshot::take().first_pressed()
+}
+
+/// Whether global hotkeys can work on this system right now.
+///
+/// Always true on Windows. On Linux it is false when Formant cannot read any
+/// keyboard under `/dev/input`, which means the user is not in the `input`
+/// group. The hotkeys then do nothing, and the UI says why.
+pub fn available() -> bool {
+    keys::available()
 }
 
 /// A readable name for a virtual-key code (best effort).
@@ -127,11 +134,29 @@ pub fn key_name(vk: u16) -> String {
         0x08 => "Backspace".into(),
         0x09 => "Tab".into(),
         0x0D => "Enter".into(),
+        0x10 | 0xA0 | 0xA1 => "Shift".into(),
+        0x11 | 0xA2 | 0xA3 => "Ctrl".into(),
+        0x12 | 0xA4 | 0xA5 => "Alt".into(),
+        0x13 => "Pause".into(),
+        0x14 => "Caps Lock".into(),
         0x1B => "Esc".into(),
         0x20 => "Space".into(),
+        0x21 => "Page Up".into(),
+        0x22 => "Page Down".into(),
+        0x23 => "End".into(),
+        0x24 => "Home".into(),
+        0x25 => "Left".into(),
+        0x26 => "Up".into(),
+        0x27 => "Right".into(),
+        0x28 => "Down".into(),
+        0x2D => "Insert".into(),
+        0x2E => "Delete".into(),
+        0x60..=0x69 => format!("Num {}", vk - 0x60),
         0x70..=0x87 => format!("F{}", vk - 0x6F),
         0x30..=0x39 => ((b'0' + (vk - 0x30) as u8) as char).to_string(),
         0x41..=0x5A => ((b'A' + (vk - 0x41) as u8) as char).to_string(),
+        // A Linux key with no Windows virtual-key code (see `keys_linux`).
+        other if other & 0x8000 != 0 => format!("Key {}", other & 0x7FFF),
         other => format!("VK_0x{other:02X}"),
     }
 }
@@ -146,26 +171,28 @@ pub fn spawn(
     thread::spawn(move || {
         let (mut prev_toggle, mut prev_bypass, mut prev_cycle) = (false, false, false);
         while running.load(Ordering::Relaxed) {
+            // One reading of the keyboard per pass, shared by every binding.
+            let keys = keys::Snapshot::take();
+            let pressed = |action: Action| bindings.get(action).is_some_and(|vk| keys.is_down(vk));
+
             // PTT is level-triggered (held); unbound => never held.
-            let ptt_down = bindings
-                .get(Action::Ptt)
-                .is_some_and(|vk| key_down(vk as i32));
+            let ptt_down = pressed(Action::Ptt);
             controls.set_ptt_held(ptt_down);
 
             // The rest are edge-triggered (fire on press).
-            let toggle = pressed(&bindings, Action::ToggleMute);
+            let toggle = pressed(Action::ToggleMute);
             if toggle && !prev_toggle {
                 controls.toggle_mute();
             }
             prev_toggle = toggle;
 
-            let bypass = pressed(&bindings, Action::Bypass);
+            let bypass = pressed(Action::Bypass);
             if bypass && !prev_bypass {
                 controls.toggle_bypass();
             }
             prev_bypass = bypass;
 
-            let cycle = pressed(&bindings, Action::CycleMode);
+            let cycle = pressed(Action::CycleMode);
             if cycle && !prev_cycle {
                 controls.cycle_mode();
             }
@@ -174,10 +201,4 @@ pub fn spawn(
             thread::sleep(Duration::from_millis(8));
         }
     })
-}
-
-fn pressed(bindings: &SharedBindings, action: Action) -> bool {
-    bindings
-        .get(action)
-        .is_some_and(|vk| key_down(vk as i32))
 }

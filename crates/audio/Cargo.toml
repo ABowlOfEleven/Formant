@@ -22,3 +22,8 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# v0_3_49: Buffer::requested, the frame count PipeWire wants per callback.
+pipewire = { version = "0.10", features = ["v0_3_49"] }
+evdev = "0.13"

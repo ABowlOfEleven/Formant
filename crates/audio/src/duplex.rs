@@ -14,7 +14,7 @@
 //! Threads receive device **id strings** (Send) and re-resolve the device in
 //! their own COM apartment, so no COM pointer ever crosses a thread boundary.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -36,6 +36,7 @@ use formant_core::DriftResampler;
 
 use crate::com::ComGuard;
 use crate::devices::{device_by_id, enumerator};
+use crate::stats::Stats;
 
 /// WASAPI's "this buffer is silence" flag (AUDCLNT_BUFFERFLAGS_SILENT).
 const BUFFERFLAGS_SILENT: u32 = 0x2;
@@ -43,18 +44,6 @@ const BUFFERFLAGS_SILENT: u32 = 0x2;
 /// How long a thread blocks on its stream event before re-checking the running
 /// flag, so `stop()` is observed promptly even if the device goes quiet.
 const EVENT_TIMEOUT_MS: u32 = 200;
-
-/// Runtime counters, shared with the caller for smoke-testing and metering.
-#[derive(Default)]
-pub struct Stats {
-    pub captured_frames: AtomicU64,
-    pub rendered_frames: AtomicU64,
-    pub underflows: AtomicU64,
-    /// Set when a capture/render thread exits with an error (a device was
-    /// unplugged, disabled, or otherwise invalidated). The app watches this to
-    /// recover by restarting the engine.
-    pub device_lost: AtomicBool,
-}
 
 /// A live shared-mode WASAPI stream and the facts we need to drive it.
 struct Stream {

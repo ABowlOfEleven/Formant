@@ -1,45 +1,79 @@
-//! Smoke-test the WASAPI duplex engine against the real default devices.
+//! Smoke-test the duplex engine against the real default devices.
 //!
-//! Emits **silence** (the callback zeros its output) so nothing is echoed, while
-//! still exercising capture, the DSP callback, the rings, and dual render. It
-//! reports how many frames actually moved - proof the plumbing runs on hardware.
+//! By default it emits **silence** (the callback zeros its output) so nothing is
+//! echoed, while still exercising capture, the DSP callback, the rings, and
+//! render. It reports how many frames actually moved - proof the plumbing runs.
 //!
-//! Run with: `cargo run -p formant-audio --example duplex_smoke`
+//! Run with: `cargo run -p formant-audio --example duplex_smoke -- [options]`
+//!
+//! Options:
+//! - `--seconds N`    run for N seconds (default: half a second)
+//! - `--tone`         emit a quiet 440 Hz tone in place of silence
+//! - `--passthrough`  emit the microphone signal unchanged
+//! - `--virtual-mic`  Linux: also send the output to the built-in virtual mic
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use formant_audio::com::ComGuard;
 use formant_audio::devices::{self, Direction};
-use formant_audio::WasapiBackend;
+use formant_audio::Backend;
 use formant_core::backend::AudioBackend;
 
 fn main() -> anyhow::Result<()> {
     let _com = ComGuard::new()?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    let seconds: f32 = args
+        .iter()
+        .position(|a| a == "--seconds")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.5);
 
-    let e = devices::enumerator()?;
-    let capture = devices::default_device(&e, Direction::Capture)?;
-    let render = devices::default_device(&e, Direction::Render)?;
+    let capture = devices::default_info(Direction::Capture)?;
+    let render = devices::default_info(Direction::Render)?;
+    println!("capture: {}", capture.name);
+    println!("render:  {}", render.name);
 
-    println!("capture: {}", devices::friendly_name(&capture)?);
-    println!("render:  {}", devices::friendly_name(&render)?);
+    #[allow(unused_mut)]
+    let mut outputs = vec![render.id];
+    #[cfg(target_os = "linux")]
+    if has("--virtual-mic") {
+        println!("output:  {}", devices::VIRTUAL_MIC_NAME);
+        outputs.push(devices::VIRTUAL_MIC_ID.to_string());
+    }
 
-    let mut backend = WasapiBackend::new(devices::device_id(&capture)?, vec![devices::device_id(&render)?]);
+    let mut backend = Backend::new(capture.id, outputs);
     let stats = backend.stats();
 
-    // Silence callback - emits nothing. Swap for `output.copy_from_slice(input)`
-    // to hear a raw passthrough once you're at the machine.
-    backend.start(Box::new(|_input: &[f32], output: &mut [f32]| {
-        output.fill(0.0);
+    let tone = has("--tone");
+    let passthrough = has("--passthrough");
+    let mut phase = 0.0f32;
+    backend.start(Box::new(move |input: &[f32], output: &mut [f32]| {
+        if tone {
+            for sample in output.iter_mut() {
+                *sample = 0.2 * phase.sin();
+                phase += std::f32::consts::TAU * 440.0 / 48_000.0;
+                if phase > std::f32::consts::TAU {
+                    phase -= std::f32::consts::TAU;
+                }
+            }
+        } else if passthrough {
+            output.copy_from_slice(input);
+        } else {
+            output.fill(0.0);
+        }
     }))?;
 
-    println!("\nrunning duplex loop for 500 ms...");
-    std::thread::sleep(Duration::from_millis(500));
+    println!("\nrunning duplex loop for {seconds} s...");
+    std::thread::sleep(Duration::from_secs_f32(seconds));
     backend.stop();
 
     println!("\ncaptured frames: {}", stats.captured_frames.load(Ordering::Relaxed));
     println!("rendered frames: {}", stats.rendered_frames.load(Ordering::Relaxed));
     println!("underflows:      {}", stats.underflows.load(Ordering::Relaxed));
+    println!("device lost:     {}", stats.device_lost.load(Ordering::Relaxed));
 
     Ok(())
 }
