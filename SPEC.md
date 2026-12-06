@@ -1,6 +1,6 @@
 # Formant: design and architecture
 
-Rust-native voice processing for Windows. Formant replaces the parts of Voicemod
+Rust-native voice processing for Windows and Linux. Formant replaces the parts of Voicemod
 that people use every day, which are a clean chain and noise reduction. It uses
 the CPU only. It has grown into a node-based voice studio that also hosts VST3
 plugins.
@@ -10,18 +10,20 @@ plugins.
 Voicemod is heavy for the work that it does. It costs VRAM and it keeps a
 background API connection. Daily use amounts to a clean chain plus noise
 reduction. Formant does the same work on the CPU with a small RNNoise model, and
-it has no cloud dependency. A virtual audio cable carries its output to any other
-application.
+it has no cloud dependency. A virtual microphone carries its output to any other
+application. On Windows this is a virtual audio cable. On Linux, Formant makes the
+virtual microphone itself.
 
 ## Decisions
 
 | Area        | Decision                          | Why |
 |-------------|-----------------------------------|-----|
-| Virtual I/O | VB-Audio Cable as the transport   | This needs no driver-signing work. A `Router` and `Sink` abstraction lets us add a bundled native driver later. |
+| Virtual I/O | Windows: VB-Audio Cable as the transport. Linux: a PipeWire source that Formant makes | On Windows this needs no driver-signing work. A `Router` and `Sink` abstraction lets us add a bundled native driver later. On Linux, PipeWire lets an application make a source, so no cable is necessary. |
 | Plugin host | VST3                              | It covers the largest number of installed plugins. Formant hosts plugins in Rust through the Steinberg interface definitions. |
-| Backend     | WASAPI shared, event-driven       | This is simple and avoids exclusive-mode device conflicts. A resampler corrects clock drift between capture and render. |
+| Backend     | Windows: WASAPI shared, event-driven. Linux: PipeWire streams | WASAPI shared mode is simple and avoids exclusive-mode device conflicts. PipeWire is the audio server of current Linux desktops. On both, a resampler corrects clock drift between capture and render. |
 | Channels    | Mono in, mono out                 | This is correct for a microphone replacement. Stereo would be wasted work. |
-| Sample rate | 48 kHz internal                   | RNNoise requires it. Formant resamples at the device edges if the hardware differs. |
+| Sample rate | 48 kHz internal                   | RNNoise requires it. If the hardware uses a different rate, the audio system converts at the device. |
+| Hotkeys     | Windows: key state from the system. Linux: key state from the kernel input devices | A Wayland session does not let an application see keys while a different window has focus. The kernel devices work in each session type, but the user must be in the `input` group. |
 
 ### Microphone gating
 
@@ -38,7 +40,7 @@ application.
 UI thread (egui/eframe): meters, preset picker, node editor, per-node toggles
         |  sends graph and parameter edits to the audio thread
 RT audio thread (no allocation, no locks): Capture -> Graph -> { Monitor, Cable }
-        |  WASAPI, mono microphone in, processed out to monitor and virtual cable
+        |  WASAPI or PipeWire, mono microphone in, processed out to monitor and virtual microphone
 ```
 
 The audio callback does not allocate, lock, or make blocking calls. The UI thread
@@ -52,15 +54,16 @@ keeps the stream free of underruns over long sessions.
 | Crate           | Package         | Responsibility |
 |-----------------|-----------------|----------------|
 | `crates/core`   | `formant-core`  | DSP, the graph engine, routing, presets, session state, and the `AudioBackend` trait. This crate is pure and its tests need no device. |
-| `crates/audio`  | `formant-audio` | WASAPI capture and render, device enumeration, dual-output routing, and global hotkeys. |
-| `crates/vst3`   | `formant-vst3`  | VST3 plugin discovery, hosting, parameter control, and native editor windows. |
-| `crates/app`    | `formant`       | App wiring, the gate and mute state machine, the egui interface, and the tray icon. |
+| `crates/audio`  | `formant-audio` | The audio backends (WASAPI on Windows, PipeWire on Linux), device enumeration, dual-output routing, the virtual microphone on Linux, and global hotkeys. |
+| `crates/vst3`   | `formant-vst3`  | VST3 plugin discovery, hosting, parameter control, and native editor windows (Win32 on Windows, X11 on Linux). |
+| `crates/app`    | `formant`       | App wiring, the gate and mute state machine, the egui interface, the tray icon, start at login, and the single-instance check. `platform.rs` holds the parts that differ between Windows and Linux. |
 
 ### The graph engine
 
 The chain is a directed acyclic graph of nodes, not a fixed line. Each node has a
 kind and a set of parameters. The kinds are high-pass, denoise, gate, de-esser,
-compressor, EQ, saturator, limiter, gain, makeup, mix, and a hosted VST3 plugin.
+compressor, EQ, saturator, pitch, autotune, warp, reverb, delay, chorus, limiter,
+gain, makeup, mix, and a hosted VST3 plugin.
 The processor walks the graph in topological order. It gives every node its own
 output buffer, so one signal can feed several destinations and recombine later.
 
@@ -72,14 +75,15 @@ An unwired Output passes its input through instead of producing silence.
 ### Signal flow, default chain
 
 ```
-microphone -> high-pass(80 Hz) -> RNNoise -> gate -> de-esser -> compressor -> EQ -> makeup -> { monitor, cable }
+microphone -> high-pass(85 Hz) -> RNNoise -> gate -> de-esser -> compressor -> EQ -> makeup -> { monitor, cable }
                                      |
                                      +-- voice-activity probability feeds the gate
 ```
 
 ### VST3 hosting
 
-Formant discovers plugins in the standard Windows VST3 folders. A hosted plugin
+Formant discovers plugins in the standard VST3 folders of the system, and loads
+plugins from those folders only. A hosted plugin
 runs as a node in the graph. Its processor lives on the audio thread. Its
 controller and native editor window live on the UI thread, and Formant routes
 parameter changes between the two. Formant stores edited values in the preset, so
@@ -88,7 +92,8 @@ a plugin returns with its configuration.
 ## State and presets
 
 - Presets are named snapshots of the whole graph. Formant stores them as RON
-  under `%APPDATA%\Formant\presets`. It writes five factory presets on first run.
+  under `%APPDATA%\Formant\presets` on Windows and `~/.config/formant/presets`
+  on Linux. It writes five factory presets on first run.
 - Formant also saves the working graph as a session, so the app reopens exactly
   where you left it.
 - Device choices and hotkey bindings live in the config file next to the presets.
@@ -105,5 +110,5 @@ monitor-path timing.
 
 - More virtual outputs, and control surfaces for OBS or Stream Deck.
 - Sidechain inputs and more detailed metering.
-- A bundled, signed native virtual audio driver, to remove the VB-CABLE
-  dependency.
+- A bundled, signed native virtual audio driver for Windows, to remove the
+  VB-CABLE dependency.

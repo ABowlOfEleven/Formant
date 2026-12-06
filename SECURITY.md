@@ -14,10 +14,12 @@ Please give a reasonable amount of time for a fix before any public disclosure.
 ## Scope
 
 Formant runs locally and does not make network connections on its own. The most
-relevant areas are the WASAPI audio handling, the VST3 plugin host (which loads
+relevant areas are the audio handling (WASAPI on Windows, PipeWire on Linux), the
+reading of key state for global hotkeys, the VST3 plugin host (which loads
 third-party native code that you choose to install), and the file parsing for
 presets, sessions, and config.
 
 ## Supported versions
 
-Formant is pre-1.0. Fixes land on the latest release.
+Fixes land on the latest release, for Windows and for Linux. Older releases get
+no fixes.

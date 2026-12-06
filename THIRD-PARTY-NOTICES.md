@@ -37,7 +37,12 @@ dual-licensed under MIT and Apache-2.0.
 Formant also depends on, among others: `serde` and `ron` (serialization),
 `rtrb` (lock-free ring buffers), `anyhow` (error handling), `windows` (Win32
 bindings), `tray-icon` and `muda` (the system tray), `rfd` (file dialogs),
-`winreg` (registry access), and `json5`. These are used under their respective
-MIT, Apache-2.0, or BSD licenses as published by their authors.
+`winreg` (registry access), and `json5`. On Linux it also depends on `pipewire`
+(the PipeWire bindings), `evdev` (key state for hotkeys), `ksni` (the tray icon),
+`x11rb` (plugin editor windows), and `libc`. These are used under their
+respective MIT, Apache-2.0, or BSD licenses as published by their authors.
+
+On Linux, Formant links to the PipeWire library of the system at run time.
+PipeWire is distributed under the MIT license.
 
 Thanks to everyone who maintains these projects.

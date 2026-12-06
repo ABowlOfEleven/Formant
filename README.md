@@ -52,7 +52,7 @@ there while Formant runs.
 ![The Formant mixer, with meters, presets, and the channel strip](docs/mixer.png)
 
 **The chain.** The chain contains a high-pass filter, RNNoise denoise, a gate, a
-de-esser, a compressor, a parametric 3-band EQ, a saturator, a limiter, and gain.
+de-esser, a compressor, a parametric 4-band EQ, a saturator, a limiter, and gain.
 This is enough to make a finished voice from a raw microphone signal. Every node
 has a bypass switch, and a global bypass gives you a quick comparison. The Mixer
 tab shows the chain as a channel strip with live meters.
@@ -67,6 +67,10 @@ alias into content unrelated to your voice.
 The de-esser attenuates a band around your sibilance. It does not attenuate
 everything above a crossover frequency. A harsh "sss" comes under control and
 your voice keeps its air.
+
+**Pitch and space.** There is a pitch and formant shifter, an autotune node with
+key, scale and a Humanize control, and Warp, the original lo-fi shifter. A
+reverb, a delay and a chorus add space. Add these nodes in the node editor.
 
 **The node editor.** Pan, zoom, and connect the nodes as you want. A Mix node
 sums its inputs, and any output can feed more than one node. You can build
