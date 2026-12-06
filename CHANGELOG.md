@@ -5,6 +5,15 @@ Changelog. The project uses semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Linux support (x86_64, PipeWire). The interface, the chain, the node editor,
+  presets, the tray icon, start at login, global hotkeys and VST3 hosting work
+  the same as on Windows.
+- On Linux, Formant makes its own virtual microphone ("Formant Virtual
+  Microphone"). No virtual cable is necessary.
+- A Nix package and a development shell in `packaging/nix`.
+
 ### Fixed
 
 - Screen readers can now switch between the Mixer, Nodes and Setup pages.

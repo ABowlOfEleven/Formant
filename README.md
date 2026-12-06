@@ -1,13 +1,14 @@
 # Formant
 
-Formant processes your voice in real time on Windows. It uses the CPU only. It
+Formant processes your voice in real time on Windows and Linux. It uses the CPU
+only. It
 sends nothing to the network and it runs no background service. Formant cleans
 your microphone signal, shapes your voice, and sends the result to Discord, OBS,
 or a game as a second microphone.
 
 [![CI](https://github.com/ABowlOfEleven/Formant/actions/workflows/ci.yml/badge.svg)](https://github.com/ABowlOfEleven/Formant/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
-![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0a7bbb)
+![Platform: Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0a7bbb)
 ![Built with Rust](https://img.shields.io/badge/built%20with-Rust-orange)
 
 ![The Formant node editor, showing the Parallel Vibe preset](docs/nodes.png)
@@ -41,6 +42,10 @@ Formant takes one mono input and processes it one time. It sends the result to
 two places at the same time. The first place is your headphones. The second place
 is a virtual microphone that other applications read. Set the microphone of an
 application to that cable and the setup is complete.
+
+On Linux there is no cable to install. Formant makes the virtual microphone
+itself, as a PipeWire source with the name "Formant Virtual Microphone". It is
+there while Formant runs.
 
 ## Features
 
@@ -77,8 +82,8 @@ toggle, and always-open are also available. All four modes use global hotkeys th
 you can change or clear.
 
 **Tray operation.** Close the window and the audio continues. Formant permits one
-instance only. An optional setting starts Formant with Windows. Formant reopens
-with the chain that you left.
+instance only. An optional setting starts Formant when you log in. Formant
+reopens with the chain that you left.
 
 **No dropouts.** A drift-compensated resampler on the output path holds the
 capture clock and the playback clock in step. Long sessions do not drift into
@@ -86,9 +91,23 @@ crackle.
 
 ## Requirements
 
+Windows:
+
 - Windows 10 or 11.
 - A virtual audio cable, so other applications can read Formant as a microphone.
   VB-CABLE (free) and Voicemeeter both work.
+
+Linux:
+
+- An x86_64 system with PipeWire as the audio server.
+- An X server or XWayland. Formant runs in X11 and Wayland sessions.
+- For global hotkeys, your user must be in the `input` group. See
+  [Linux notes](#linux-notes).
+- For the tray icon, a tray that supports StatusNotifierItem. KDE Plasma and
+  Waybar do. GNOME needs the AppIndicator extension.
+
+Both:
+
 - Headphones or speakers, if you want to monitor your own voice.
 
 ## Install
@@ -112,12 +131,38 @@ The script installer puts Formant in `%LOCALAPPDATA%\Programs\Formant`. The MSI
 installs Formant in `Program Files`. Both keep config and presets in
 `%APPDATA%\Formant`.
 
+### Linux
+
+With Nix, build the package from a checkout:
+
+```sh
+nix-build -E 'with import <nixpkgs> { }; callPackage ./packaging/nix/package.nix { }'
+./result/bin/formant
+```
+
+In a NixOS configuration, add the same `callPackage` expression to
+`environment.systemPackages`.
+
+On other distributions, build with cargo. You need the PipeWire development
+files, `pkg-config` and `clang` (for bindgen).
+
+```sh
+cargo build --release -p formant
+install -Dm755 target/release/formant ~/.local/bin/formant
+install -Dm644 packaging/linux/formant.desktop ~/.local/share/applications/formant.desktop
+install -Dm644 packaging/linux/formant.png ~/.local/share/icons/hicolor/256x256/apps/formant.png
+```
+
+Formant keeps config, presets and its log in `~/.config/formant` (or in
+`$XDG_CONFIG_HOME/formant`).
+
 ## First run
 
 1. Open the **Setup** tab.
 2. Set the capture device to your microphone.
 3. Set the monitor output to your headphones.
-4. Set the second output to your virtual audio cable.
+4. Set the second output to your virtual audio cable. On Linux, this is
+   "Formant Virtual Microphone", and the first run adds it for you.
 5. In Discord, OBS, or your game, set the microphone to that same cable.
 6. Shape your sound in the **Mixer** tab and the **Nodes** tab, or load a preset.
 
@@ -138,6 +183,37 @@ All five presets are restrained. A preset that sounds impressive at the first
 word usually becomes tiring after a minute. You also cannot remove heavy
 processing later in the chain.
 
+## Linux notes
+
+**Hotkeys.** A Wayland session does not let an application see keys while
+a different window has focus. Formant thus reads the key state from the kernel
+input devices, which works in each session type. Those devices are readable
+only by the `input` group:
+
+```sh
+sudo usermod -aG input "$USER"    # then log out and log in again
+```
+
+On NixOS, add `"input"` to `users.users.<name>.extraGroups`. A member of this
+group can read all keyboard input, so add only users that you trust. Formant
+asks the kernel which keys are down at that moment. It does not read the stream
+of key events. Without the group, Formant runs and the hotkeys do nothing. The
+Setup tab tells you when that is the case.
+
+**Window backend.** Formant asks for X11 (XWayland in a Wayland session). Two
+functions need it. Wayland has no call to hide a window and show it again, which
+"close to tray" uses. VST3 plugin editors on Linux are X11 windows. To run as
+a native Wayland client, set `FORMANT_WAYLAND=1`. Then the close button quits
+Formant, and plugin editors still need XWayland.
+
+**VST3 plugins.** Formant looks in `~/.vst3`, `/usr/lib/vst3`,
+`/usr/local/lib/vst3`, each folder in `VST3_PATH`, and the NixOS profile folders
+(`~/.nix-profile/lib/vst3`, `/etc/profiles/per-user/$USER/lib/vst3`,
+`/run/current-system/sw/lib/vst3`).
+
+**Sample rate.** Formant processes at 48 kHz. PipeWire converts at the device if
+your hardware uses a different rate.
+
 ## Build and test
 
 ```sh
@@ -153,8 +229,8 @@ math honest.
 
 - `crates/core` (`formant-core`): DSP, the graph engine, routing, presets, and
   session state. This crate is pure and its unit tests need no audio device.
-- `crates/audio` (`formant-audio`): the Windows WASAPI backend, device
-  enumeration, and global hotkeys.
+- `crates/audio` (`formant-audio`): the audio backends (WASAPI on Windows,
+  PipeWire on Linux), device enumeration, and global hotkeys.
 - `crates/vst3` (`formant-vst3`): VST3 discovery and hosting.
 - `crates/app` (`formant`): the egui interface, the tray icon, and the code that
   connects them.
