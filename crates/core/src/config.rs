@@ -53,11 +53,9 @@ pub struct Config {
 }
 
 impl Config {
-    /// `%APPDATA%\Formant\config.ron`, if `%APPDATA%` is set.
+    /// `config.ron` in the Formant data folder (see [`crate::paths::data_dir`]).
     pub fn default_path() -> Option<PathBuf> {
-        std::env::var_os("APPDATA").map(|appdata| {
-            PathBuf::from(appdata).join("Formant").join("config.ron")
-        })
+        crate::paths::data_dir().map(|dir| dir.join("config.ron"))
     }
 
     /// Load from the default path, falling back to defaults if absent/unreadable.
@@ -71,7 +69,7 @@ impl Config {
     /// Persist to the default path, keeping a backup of the previous file.
     pub fn save(&self) -> anyhow::Result<()> {
         let path = Self::default_path()
-            .ok_or_else(|| anyhow::anyhow!("APPDATA is not set"))?;
+            .ok_or_else(|| anyhow::anyhow!(crate::paths::NO_DATA_DIR))?;
         let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())?;
         crate::persist::write_backup(&path, &text)?;
         Ok(())

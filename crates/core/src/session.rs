@@ -4,14 +4,14 @@ use std::path::PathBuf;
 
 use crate::graph::Graph;
 
-/// `%APPDATA%\Formant\session.ron`.
+/// `session.ron` in the Formant data folder.
 fn session_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Formant").join("session.ron"))
+    crate::paths::data_dir().map(|dir| dir.join("session.ron"))
 }
 
 /// Persist the current graph as the session to restore next launch.
 pub fn save(graph: &Graph) -> anyhow::Result<()> {
-    let path = session_path().ok_or_else(|| anyhow::anyhow!("APPDATA not set"))?;
+    let path = session_path().ok_or_else(|| anyhow::anyhow!(crate::paths::NO_DATA_DIR))?;
     let text = ron::ser::to_string_pretty(graph, ron::ser::PrettyConfig::default())?;
     crate::persist::write_backup(&path, &text)?;
     Ok(())

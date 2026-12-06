@@ -1,6 +1,6 @@
 //! Presets: a named snapshot of the whole signal graph.
 //!
-//! Stored as RON under `%APPDATA%\Formant\presets`.
+//! Stored as RON under `presets` in the Formant data folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -48,15 +48,14 @@ impl Preset {
         Ok(preset)
     }
 
-    /// `%APPDATA%\Formant\presets`.
+    /// The `presets` folder inside the Formant data folder.
     pub fn dir() -> Option<PathBuf> {
-        std::env::var_os("APPDATA")
-            .map(|appdata| PathBuf::from(appdata).join("Formant").join("presets"))
+        crate::paths::data_dir().map(|dir| dir.join("presets"))
     }
 
     /// Save as `<dir>/<name>.ron`, keeping a backup of any previous file.
     pub fn save(&self) -> anyhow::Result<PathBuf> {
-        let dir = Self::dir().ok_or_else(|| anyhow::anyhow!("APPDATA is not set"))?;
+        let dir = Self::dir().ok_or_else(|| anyhow::anyhow!(crate::paths::NO_DATA_DIR))?;
         let path = dir.join(format!("{}.ron", sanitize(&self.name)));
         crate::persist::write_backup(&path, &self.to_ron()?)?;
         Ok(path)
@@ -74,7 +73,7 @@ impl Preset {
 
     /// Delete this preset's file, if present.
     pub fn delete(&self) -> anyhow::Result<()> {
-        let dir = Self::dir().ok_or_else(|| anyhow::anyhow!("APPDATA is not set"))?;
+        let dir = Self::dir().ok_or_else(|| anyhow::anyhow!(crate::paths::NO_DATA_DIR))?;
         let path = dir.join(format!("{}.ron", sanitize(&self.name)));
         if path.exists() {
             std::fs::remove_file(path)?;
