@@ -1,7 +1,6 @@
 //! Open a plugin's native editor window, pump it briefly, then close.
-//! `cargo run -p formant-vst3 --example editor_test ["name"]`
+//! `cargo run -p formant-vst3 --example editor_test ["name"] [seconds]`
 
-#[cfg(windows)]
 fn main() -> anyhow::Result<()> {
     let needle = std::env::args().nth(1).unwrap_or_default().to_lowercase();
     let plugins = formant_vst3::scan();
@@ -21,10 +20,11 @@ fn main() -> anyhow::Result<()> {
     }
     println!("opening editor window...");
 
+    let seconds: u64 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(2);
     editor.open()?;
-    println!("editor open - pumping messages for 2s");
+    println!("editor open - pumping messages for {seconds}s");
     let start = std::time::Instant::now();
-    while start.elapsed().as_secs() < 2 {
+    while start.elapsed().as_secs() < seconds {
         formant_vst3::pump();
         let edits = editor.take_edits();
         if !edits.is_empty() {
@@ -36,9 +36,4 @@ fn main() -> anyhow::Result<()> {
     editor.close();
     println!("closed OK - no crash");
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("VST3 editor hosting is Windows-only");
 }

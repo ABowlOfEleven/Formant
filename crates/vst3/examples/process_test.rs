@@ -3,7 +3,6 @@
 //! Usage: `cargo run -p formant-vst3 --example process_test ["name substring"]`
 //! (defaults to the first effect found).
 
-#[cfg(windows)]
 fn main() -> anyhow::Result<()> {
     let needle = std::env::args().nth(1).unwrap_or_default().to_lowercase();
     let plugins = formant_vst3::scan();
@@ -60,9 +59,4 @@ fn main() -> anyhow::Result<()> {
         println!("=> no change (params may not affect a steady tone)");
     }
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("VST3 hosting is Windows-only");
 }
