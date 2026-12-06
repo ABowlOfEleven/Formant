@@ -5,6 +5,10 @@ Changelog. The project uses semantic versioning.
 
 ## [Unreleased]
 
+## [1.1.0]
+
+Formant now runs on Linux.
+
 ### Added
 
 - Linux support (x86_64, PipeWire). The interface, the chain, the node editor,
@@ -342,6 +346,8 @@ First public release.
 - Two factory presets on first run: Standard Vocal and Parallel Vibe.
 - A per-user script installer, a portable zip, and an MSI installer.
 
+[1.1.0]: https://github.com/ABowlOfEleven/Formant/releases/tag/v1.1.0
+[1.0.0]: https://github.com/ABowlOfEleven/Formant/releases/tag/v1.0.0
 [0.4.0]: https://github.com/ABowlOfEleven/Formant/releases/tag/v0.4.0
 [0.3.1]: https://github.com/ABowlOfEleven/Formant/releases/tag/v0.3.1
 [0.3.0]: https://github.com/ABowlOfEleven/Formant/releases/tag/v0.3.0
