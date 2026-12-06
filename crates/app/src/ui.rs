@@ -456,8 +456,13 @@ impl FormantApp {
                 ui.label(RichText::new("- a virtual cable that other apps read as a microphone").small());
                 ui.add_space(8.0);
                 ui.label("To use it in Discord, OBS, or a game:");
-                ui.label(RichText::new("1. In Setup, pick your mic, your headphones, and your virtual cable.").small());
-                ui.label(RichText::new("2. In the other app, set the microphone to that same cable.").small());
+                if cfg!(target_os = "linux") {
+                    ui.label(RichText::new("1. In Setup, pick your mic and your headphones. The Formant Virtual Microphone output is built in.").small());
+                    ui.label(RichText::new("2. In the other app, set the microphone to \"Formant Virtual Microphone\".").small());
+                } else {
+                    ui.label(RichText::new("1. In Setup, pick your mic, your headphones, and your virtual cable.").small());
+                    ui.label(RichText::new("2. In the other app, set the microphone to that same cable.").small());
+                }
                 ui.add_space(8.0);
                 if formant_audio::devices::detect_cable(&self.render_devices).is_none() {
                     ui.label(
@@ -578,7 +583,7 @@ impl eframe::App for FormantApp {
 
         // Closing the window hides to the tray instead of quitting.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            if self.tray.is_some() {
+            if self.tray.is_some() && crate::platform::can_hide_window() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 // Reassure the user the first time, so it doesn't seem stuck.
@@ -1473,6 +1478,13 @@ impl FormantApp {
                         self.save_config();
                     }
                 });
+                if !hotkeys::available() {
+                    ui.label(
+                        RichText::new("Hotkeys are off: Formant cannot read the keyboard. Add your user to the \"input\" group, then log out and in again.")
+                            .color(theme::EMBER)
+                            .small(),
+                    );
+                }
                 for action in Action::ALL {
                     ui.horizontal(|ui| {
                         ui.add_sized([150.0, 18.0], egui::Label::new(action.label()));
@@ -1497,7 +1509,10 @@ impl FormantApp {
             hw::rack_panel(ui, "STARTUP", theme::CYAN, |ui| {
                 let mut autostart = self.autostart_on;
                 if ui
-                    .checkbox(&mut autostart, "Start Formant when Windows starts")
+                    .checkbox(
+                        &mut autostart,
+                        if cfg!(windows) { "Start Formant when Windows starts" } else { "Start Formant when you log in" },
+                    )
                     .on_hover_text("Launch Formant automatically at login, so your processed mic is always ready.")
                     .changed()
                 {

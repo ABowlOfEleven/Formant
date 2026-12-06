@@ -17,8 +17,10 @@ anyhow.workspace = true
 ctrlc.workspace = true
 eframe.workspace = true
 rfd = { version = "0.17", default-features = false }
-tray-icon = "0.26"
 realfft = "3"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = "0.26"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
@@ -26,3 +28,16 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Thre
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# winit needs a display backend named on Linux; the workspace entry has none
+# because Windows needs none.
+eframe = { workspace = true, features = ["x11", "wayland"] }
+# Only for `EventLoopBuilderExtX11::with_x11`. Must be the winit that eframe uses.
+winit = { version = "0.30", default-features = false, features = ["x11"] }
+# File dialogs and message boxes through the desktop portal: no GTK needed.
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+# async-io, not the default tokio: rfd drives the same zbus without a runtime,
+# and zbus picks tokio for everything as soon as one crate turns it on.
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+libc = "0.2"

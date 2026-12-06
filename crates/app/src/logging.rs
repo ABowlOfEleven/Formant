@@ -1,8 +1,9 @@
 //! Lightweight file logging and a crash handler.
 //!
 //! Release builds run with `windows_subsystem = "windows"`, so there is no
-//! console and an unhandled panic would vanish without a trace. This writes a
-//! rolling log to `%APPDATA%\Formant\log.txt` and installs a panic hook that
+//! console and an unhandled panic would vanish without a trace. The same is
+//! true on Linux when Formant starts from a launcher. This writes a rolling
+//! log to `log.txt` in the Formant data folder and installs a panic hook that
 //! records the panic (with a backtrace) and shows the user a dialog pointing at
 //! the log.
 
@@ -13,9 +14,16 @@ use std::sync::{Mutex, OnceLock};
 
 static LOG: OnceLock<Mutex<Option<File>>> = OnceLock::new();
 
-/// `%APPDATA%\Formant\log.txt`.
-fn log_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Formant").join("log.txt"))
+/// `log.txt` in the Formant data folder.
+pub fn log_path() -> Option<PathBuf> {
+    formant_core::paths::data_dir().map(|dir| dir.join("log.txt"))
+}
+
+/// The log location as text for a message to the user.
+pub fn log_path_text() -> String {
+    log_path()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "the Formant config folder".to_string())
 }
 
 /// Open the log (rotating an oversized one aside) and install the panic hook.
@@ -91,7 +99,28 @@ fn timestamp() -> String {
             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        // SAFETY: time() with a null pointer only returns the clock;
+        // localtime_r writes into the zeroed `tm` we own and reads the time
+        // zone database. Both are thread-safe.
+        let tm = unsafe {
+            let now = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&now, &mut tm);
+            tm
+        };
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        )
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         String::from("--")
     }
@@ -103,9 +132,7 @@ fn crash_dialog(payload: &str, location: &str) {
     {
         use windows::core::{HSTRING, PCWSTR};
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-        let where_log = log_path()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "the Formant config folder".to_string());
+        let where_log = log_path_text();
         let text = HSTRING::from(format!(
             "Formant hit an unexpected error and needs to close.\n\n{payload}\n(at {location})\n\nA log was saved to:\n{where_log}"
         ));
@@ -117,6 +144,15 @@ fn crash_dialog(payload: &str, location: &str) {
     }
     #[cfg(not(windows))]
     {
-        let _ = (payload, location);
+        let text = format!(
+            "Formant hit an unexpected error and needs to close.\n\n{payload}\n(at {location})\n\nA log was saved to:\n{}",
+            log_path_text()
+        );
+        eprintln!("{text}");
+        let _ = rfd::MessageDialog::new()
+            .set_title("Formant crashed")
+            .set_description(text)
+            .set_level(rfd::MessageLevel::Error)
+            .show();
     }
 }

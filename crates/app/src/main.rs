@@ -21,6 +21,11 @@ use formant_core::{Config, Graph, NodeParams};
 
 use crate::engine::Engine;
 
+/// True when the window is a native Wayland client. Set once in `run_gui`.
+#[cfg(target_os = "linux")]
+pub(crate) static NATIVE_WAYLAND: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn main() -> anyhow::Result<()> {
     logging::init();
     formant_core::presets::set_load_error_reporter(logging::line);
@@ -32,7 +37,7 @@ fn main() -> anyhow::Result<()> {
         if parse_seconds().is_none() && parse_flag("--vst").is_none() {
             platform::notify(
                 "Formant could not start",
-                &format!("{e}\n\nDetails were saved to %APPDATA%\\Formant\\log.txt."),
+                &format!("{e}\n\nDetails were saved to {}.", logging::log_path_text()),
             );
         }
     }
@@ -131,14 +136,20 @@ fn run_gui() -> anyhow::Result<()> {
         width: 256,
         height: 256,
     };
-    let native = eframe::NativeOptions {
+    #[allow(unused_mut)]
+    let mut native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([940.0, 660.0])
             .with_min_inner_size([720.0, 480.0])
             .with_title("Formant")
+            // The Wayland app id and the X11 class: lets the desktop match the
+            // window to formant.desktop for its icon and name.
+            .with_app_id("formant")
             .with_icon(icon),
         ..Default::default()
     };
+    #[cfg(target_os = "linux")]
+    choose_linux_backend(&mut native);
 
     eframe::run_native(
         "Formant",
@@ -149,6 +160,28 @@ fn run_gui() -> anyhow::Result<()> {
         }),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"))
+}
+
+/// Pick the window backend on Linux.
+///
+/// Formant asks for X11 (XWayland in a Wayland session) when an X display is
+/// there. Two features need it: Wayland has no way to hide a window and show it
+/// again, which closing to the tray does, and VST3 plugin editors on Linux are
+/// X11 windows. Set `FORMANT_WAYLAND=1` to run as a native Wayland client; then
+/// closing the window quits Formant.
+#[cfg(target_os = "linux")]
+fn choose_linux_backend(native: &mut eframe::NativeOptions) {
+    use std::sync::atomic::Ordering;
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let want_wayland = set("FORMANT_WAYLAND") && set("WAYLAND_DISPLAY");
+    if set("DISPLAY") && !want_wayland {
+        native.event_loop_builder = Some(Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11;
+            builder.with_x11();
+        }));
+    } else {
+        NATIVE_WAYLAND.store(set("WAYLAND_DISPLAY"), Ordering::Relaxed);
+    }
 }
 
 /// Fill an empty config with the system default devices on first run, and add a

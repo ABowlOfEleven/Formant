@@ -1,14 +1,9 @@
-//! System tray icon + menu, so Formant can live in the background.
+//! The tray icon through the `tray-icon` crate (Windows).
 
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-/// Actions the tray can request of the app.
-pub enum TrayAction {
-    Show,
-    ToggleBypass,
-    Quit,
-}
+use super::TrayAction;
 
 /// Owns the tray icon (dropping it removes the icon from the tray).
 pub struct Tray {

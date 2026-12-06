@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 
 use anyhow::Result;
 use formant_audio::hotkeys::{self, SharedBindings};
-use formant_audio::{Stats, WasapiBackend};
+use formant_audio::{Backend, Stats};
 use formant_core::backend::AudioBackend;
 use formant_core::{AudioEffect, Config, Controls, Graph, GraphProcessor, Meters, MuteMode, NodeId};
 
@@ -23,7 +23,7 @@ enum EffectCommand {
 /// Owns the running audio backend and every handle the UI needs to observe or
 /// drive it. Dropping it stops everything.
 pub struct Engine {
-    backend: WasapiBackend,
+    backend: Backend,
     pub controls: Arc<Controls>,
     pub meters: Arc<Meters>,
     pub bindings: Arc<SharedBindings>,
@@ -46,7 +46,7 @@ impl Engine {
         let output_names = routing.outputs.iter().map(|o| o.name.clone()).collect();
         let output_ids = routing.outputs.iter().map(|o| o.id.clone()).collect();
 
-        let mut backend = WasapiBackend::new(routing.mic.id.clone(), output_ids);
+        let mut backend = Backend::new(routing.mic.id.clone(), output_ids);
         let stats = backend.stats();
 
         let controls = Controls::new(MuteMode::Vad);
