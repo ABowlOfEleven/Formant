@@ -11,6 +11,11 @@ or a game as a second microphone.
 ![Platform: Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0a7bbb)
 ![Built with Rust](https://img.shields.io/badge/built%20with-Rust-orange)
 
+[![Watch the 40-second introduction to Formant on YouTube](docs/intro-video.jpg)](https://youtu.be/oGoLjrb1zTA)
+
+*Watch the 40-second introduction on YouTube. The voice in the video was recorded
+through Formant.*
+
 ![The Formant node editor, showing the Parallel Vibe preset](docs/nodes.png)
 
 *The node editor with the Parallel Vibe preset. The clean voice splits into a dry
