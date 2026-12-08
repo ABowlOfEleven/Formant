@@ -20,6 +20,7 @@ pub mod host;
 mod loader;
 mod module;
 mod param_changes;
+mod stream;
 
 // The native window that holds a plugin editor: a Win32 HWND on Windows, an
 // X11 window (X server or XWayland) elsewhere.
@@ -32,6 +33,7 @@ mod window;
 
 pub use editor::{pump, PluginEditor};
 pub use host::{ParamDesc, PluginInstance};
+pub use stream::{from_hex, to_hex, PluginState, MAX_STATE_BYTES};
 
 /// A factory class as read from a loaded module.
 pub struct RawClass {

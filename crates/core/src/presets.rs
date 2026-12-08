@@ -575,12 +575,30 @@ mod tests {
                 binary: "C:/Plugins/EQ.vst3".into(),
                 name: "EQ".into(),
                 params: vec![(42, 0.75), (7, 0.1)],
+                state: crate::graph::Vst3State { component: "00ff10".into(), controller: String::new() },
             },
             [0.0, 0.0],
         );
         let back = Preset::from_ron(&Preset::new("t", g).to_ron().unwrap()).unwrap();
         match &back.graph.node(id).unwrap().params {
-            NodeParams::Vst3 { params, .. } => assert_eq!(params, &vec![(42, 0.75), (7, 0.1)]),
+            NodeParams::Vst3 { params, state, .. } => {
+                assert_eq!(params, &vec![(42, 0.75), (7, 0.1)]);
+                assert_eq!(state.component, "00ff10");
+            }
+            other => panic!("wrong node: {other:?}"),
+        }
+    }
+
+    /// A preset from before plugin state was saved still loads.
+    #[test]
+    fn vst_node_without_state_loads() {
+        let text = "(name: \"old\", graph: (nodes: [(id: 1, params: Vst3(binary: \"C:/Plugins/EQ.vst3\", name: \"EQ\", params: [(42, 0.75)]), bypass: false, pos: (0.0, 0.0))]))";
+        let preset = Preset::from_ron(text).unwrap();
+        match &preset.graph.nodes[0].params {
+            crate::graph::NodeParams::Vst3 { params, state, .. } => {
+                assert_eq!(params, &vec![(42, 0.75)]);
+                assert!(state.is_empty());
+            }
             other => panic!("wrong node: {other:?}"),
         }
     }

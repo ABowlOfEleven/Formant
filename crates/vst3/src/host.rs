@@ -8,7 +8,7 @@
 //! stereo bus, feed mono to both channels, take the left channel out.
 
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Result};
 use vst3::ComPtr;
@@ -23,6 +23,7 @@ use vst3::Steinberg::{
 
 use crate::editor::PluginEditor;
 use crate::module::Module;
+use crate::stream::{HostStream, PluginState};
 use crate::{component_handler, host_context, param_changes};
 
 /// A plugin parameter the UI can edit (normalized 0..1).
@@ -50,6 +51,10 @@ pub struct PluginInstance {
     _host_context: Option<ComPtr<FUnknown>>,
     component: Option<ComPtr<IComponent>>,
     processor: Option<ComPtr<IAudioProcessor>>,
+    /// Shared with the editor half, which reads the component's state from
+    /// the UI thread. Set to false, under the lock, before the component is
+    /// terminated, so the editor never calls into a dead component.
+    alive: Arc<Mutex<bool>>,
     pending: Vec<(u32, f64)>,
     max_block: usize,
     in_l: Vec<f32>,
@@ -63,10 +68,16 @@ unsafe impl Send for PluginInstance {}
 
 impl PluginInstance {
     /// Load a plugin, returning the processor half and the editor half.
-    pub fn load(binary: &std::path::Path, max_block: usize, sample_rate: f64) -> Result<(Self, PluginEditor)> {
+    /// `state`, if given, is restored before the plugin starts to process.
+    pub fn load(
+        binary: &std::path::Path,
+        max_block: usize,
+        sample_rate: f64,
+        state: Option<&PluginState>,
+    ) -> Result<(Self, PluginEditor)> {
         let (module, factory) = Module::load(binary)?;
         // SAFETY: builds both halves; on error the Arc<Module> drops and unloads.
-        unsafe { build(module, factory, max_block, sample_rate) }
+        unsafe { build(module, factory, max_block, sample_rate, state) }
     }
 
     /// Queue a normalized (0..1) parameter edit; delivered on the next block.
@@ -138,6 +149,10 @@ impl Drop for PluginInstance {
         // SAFETY: deactivate and release; the module unloads when the last Arc
         // (this half and the editor half) drops.
         unsafe {
+            // Wait for a state read on the UI thread to finish, then stop any
+            // later one.
+            let mut alive = self.alive.lock().unwrap_or_else(|e| e.into_inner());
+            *alive = false;
             if let Some(processor) = &self.processor {
                 processor.setProcessing(T_FALSE);
             }
@@ -157,6 +172,7 @@ unsafe fn build(
     factory: ComPtr<IPluginFactory>,
     max_block: usize,
     sample_rate: f64,
+    state: Option<&PluginState>,
 ) -> Result<(PluginInstance, PluginEditor)> {
     let (cid, name) = audio_class(&factory).ok_or_else(|| anyhow!("no audio module class"))?;
 
@@ -189,6 +205,13 @@ unsafe fn build(
     if processor.setupProcessing(&mut setup) != kResultOk {
         bail!("setupProcessing rejected");
     }
+    // Restore the processor's saved state while it is still inactive.
+    let component_state = state.filter(|s| !s.component.is_empty());
+    if let Some(saved) = component_state {
+        if let Some(stream) = HostStream::new(saved.component.clone()) {
+            IComponentTrait::setState(&component, stream.as_ptr());
+        }
+    }
     component.setActive(T_TRUE);
     processor.setProcessing(T_TRUE);
 
@@ -202,6 +225,19 @@ unsafe fn build(
         {
             cp_comp.connect(cp_ctrl.as_ptr());
             cp_ctrl.connect(cp_comp.as_ptr());
+        }
+    }
+
+    // Give the controller the same state, so its parameters and its editor
+    // agree with the processor, then its own state (editor-only settings).
+    if let Some(saved) = component_state {
+        if let Some(stream) = HostStream::new(saved.component.clone()) {
+            controller.setComponentState(stream.as_ptr());
+        }
+    }
+    if let Some(saved) = state.filter(|s| separate && !s.controller.is_empty()) {
+        if let Some(stream) = HostStream::new(saved.controller.clone()) {
+            IEditControllerTrait::setState(&controller, stream.as_ptr());
         }
     }
 
@@ -224,11 +260,14 @@ unsafe fn build(
         }
     }
 
+    let alive = Arc::new(Mutex::new(true));
+    let state_source = crate::editor::StateSource { component: component.clone(), alive: Arc::clone(&alive) };
     let processor_half = PluginInstance {
         _module: Arc::clone(&module),
         _host_context: host_context.clone(),
         component: Some(component),
         processor: Some(processor),
+        alive,
         pending: Vec::new(),
         max_block,
         in_l: vec![0.0; max_block],
@@ -236,7 +275,7 @@ unsafe fn build(
         out_l: vec![0.0; max_block],
         out_r: vec![0.0; max_block],
     };
-    let editor_half = PluginEditor::new(module, host_context, controller, separate, handler, edits, params, name);
+    let editor_half = PluginEditor::new(module, host_context, controller, separate, handler, edits, params, name, state_source);
 
     Ok((processor_half, editor_half))
 }

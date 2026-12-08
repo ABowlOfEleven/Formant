@@ -4,21 +4,32 @@
 //! The native window itself (Win32 or X11) lives in `crate::window`; this file
 //! is shared by both platforms.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Result};
 use vst3::ComPtr;
-use vst3::Steinberg::Vst::{IComponentHandler, IEditController, IEditControllerTrait};
+use vst3::Steinberg::Vst::{
+    IComponent, IComponentHandler, IComponentTrait, IEditController, IEditControllerTrait,
+};
 use vst3::Steinberg::{kResultOk, FUnknown, IPluginBaseTrait, IPlugView, IPlugViewTrait};
 
 use crate::component_handler::Edits;
 use crate::module::Module;
+use crate::stream::{HostStream, PluginState};
 use crate::window::{self, Window};
 use crate::ParamDesc;
 
 /// Drain pending window and run-loop events (so plugin editor windows render
 /// and respond). Call once per UI frame on the UI thread.
 pub use crate::window::pump;
+
+/// The processor's component, for state reads from the UI thread. VST3 has
+/// the host call `getState` there while the audio thread processes. `alive`
+/// goes false when the processor half shuts the component down.
+pub(crate) struct StateSource {
+    pub(crate) component: ComPtr<IComponent>,
+    pub(crate) alive: Arc<Mutex<bool>>,
+}
 
 /// The editor side of a plugin instance. Lives on the UI thread.
 pub struct PluginEditor {
@@ -31,6 +42,7 @@ pub struct PluginEditor {
     view: Option<ComPtr<IPlugView>>,
     window: Option<Window>,
     name: String,
+    state_source: StateSource,
     // Last field so it drops last: every COM pointer above points into the
     // module's code and must be released before the library can unload.
     _module: Arc<Module>,
@@ -48,6 +60,7 @@ impl PluginEditor {
         edits: Edits,
         params: Vec<ParamDesc>,
         name: String,
+        state_source: StateSource,
     ) -> Self {
         Self {
             _module: module,
@@ -60,6 +73,7 @@ impl PluginEditor {
             view: None,
             window: None,
             name,
+            state_source,
         }
     }
 
@@ -87,6 +101,41 @@ impl PluginEditor {
             } else {
                 String::new()
             }
+        }
+    }
+
+    /// The controller's current normalized value of a parameter.
+    pub fn param_value(&self, id: u32) -> f64 {
+        // SAFETY: controller is valid for this instance's lifetime.
+        unsafe { self.controller.getParamNormalized(id) }
+    }
+
+    /// The plugin's full state: what the processor holds and what the
+    /// controller holds. `None` if the processor half is gone, the plugin
+    /// gives no state, or the state is over the size limit.
+    pub fn state(&self) -> Option<PluginState> {
+        let alive = self.state_source.alive.lock().ok()?;
+        if !*alive {
+            return None;
+        }
+        // SAFETY: the lock holds the component alive for these calls, and the
+        // streams outlive them.
+        unsafe {
+            let stream = HostStream::new(Vec::new())?;
+            if IComponentTrait::getState(&self.state_source.component, stream.as_ptr()) != kResultOk {
+                return None;
+            }
+            let component = stream.into_bytes()?;
+
+            let mut controller = Vec::new();
+            if self.controller_separate {
+                let stream = HostStream::new(Vec::new())?;
+                if IEditControllerTrait::getState(&self.controller, stream.as_ptr()) == kResultOk {
+                    controller = stream.into_bytes().unwrap_or_default();
+                }
+            }
+            let state = PluginState { component, controller };
+            (!state.is_empty()).then_some(state)
         }
     }
 

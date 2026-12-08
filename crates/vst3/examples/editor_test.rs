@@ -12,7 +12,7 @@ fn main() -> anyhow::Result<()> {
 
     println!("loading {}", plugin.name);
     // Keep the processor half alive (the controller is connected to it).
-    let (_inst, mut editor) = formant_vst3::PluginInstance::load(&plugin.binary, 512, 48_000.0)?;
+    let (_inst, mut editor) = formant_vst3::PluginInstance::load(&plugin.binary, 512, 48_000.0, None)?;
     println!("{} parameters:", editor.params().len());
     for p in editor.params().iter().take(8) {
         let plain = editor.param_string(p.id, p.default);

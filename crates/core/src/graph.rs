@@ -442,6 +442,7 @@ impl NodeKind {
                 binary: String::new(),
                 name: "VST3".into(),
                 params: Vec::new(),
+                state: Vst3State::default(),
             },
         }
     }
@@ -449,6 +450,21 @@ impl NodeKind {
 
 /// Per-node parameters. The variant is the node's kind.
 ///
+/// The full state of a hosted plugin as hex text: what its processor holds
+/// and what its controller holds. Only the plugin can read the contents.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vst3State {
+    pub component: String,
+    pub controller: String,
+}
+
+impl Vst3State {
+    pub fn is_empty(&self) -> bool {
+        self.component.is_empty() && self.controller.is_empty()
+    }
+}
+
 /// Not `Copy` - `Vst3` carries owned strings (the plugin path + name).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum NodeParams {
@@ -690,7 +706,15 @@ pub enum NodeParams {
     Mix { gain_db: f32 },
     /// A hosted VST3 plugin. `params` persists edited (id, normalized) values so
     /// presets remember the plugin's settings; re-applied on instantiation.
-    Vst3 { binary: String, name: String, params: Vec<(u32, f64)> },
+    /// `state` is the plugin's own full state, which also holds what is not a
+    /// parameter. Older presets have none and load from `params` alone.
+    Vst3 {
+        binary: String,
+        name: String,
+        params: Vec<(u32, f64)>,
+        #[serde(default)]
+        state: Vst3State,
+    },
 }
 
 impl NodeParams {
@@ -1694,7 +1718,7 @@ mod tests {
         let mut g = Graph { nodes: Vec::new(), connections: Vec::new(), next_id: 1 };
         let inp = g.add_node(NodeParams::Input, [0.0, 0.0]);
         let vst = g.add_node(
-            NodeParams::Vst3 { binary: "x".into(), name: "Test".into(), params: Vec::new() },
+            NodeParams::Vst3 { binary: "x".into(), name: "Test".into(), params: Vec::new(), state: Default::default() },
             [1.0, 0.0],
         );
         let out = g.add_node(NodeParams::Output, [2.0, 0.0]);

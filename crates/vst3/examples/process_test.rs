@@ -13,7 +13,7 @@ fn main() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no matching effect"))?;
 
     println!("loading: {} ({})", plugin.name, plugin.binary.display());
-    let (mut inst, editor) = formant_vst3::PluginInstance::load(&plugin.binary, 512, 48_000.0)?;
+    let (mut inst, editor) = formant_vst3::PluginInstance::load(&plugin.binary, 512, 48_000.0, None)?;
     println!("loaded + activated OK");
 
     let params = editor.params().to_vec();

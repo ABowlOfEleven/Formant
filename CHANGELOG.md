@@ -9,6 +9,17 @@ Changelog. The project uses semantic versioning.
 
 - Five voice-changer presets: Robot, Radio, Giant, Helium and Cave. Formant
   writes them on the next start. Your own presets are not changed.
+- Presets and the session now keep the full state of each VST3 plugin, not
+  only its parameters. Settings that a plugin holds outside its parameters,
+  such as a loaded file or a drawn curve, come back when you load the preset.
+  Older presets load as before. A state above 4 MB for one plugin is not
+  saved.
+
+### Fixed
+
+- A preset did not apply its plugin settings when a plugin was already loaded
+  in the same position of the chain. Formant now loads the plugins of a preset
+  again each time you load it.
 
 ## [1.1.0]
 

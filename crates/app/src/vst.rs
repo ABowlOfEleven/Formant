@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use formant_core::{AudioEffect, SAMPLE_RATE};
-use formant_vst3::{PluginEditor, PluginInstance};
+use formant_vst3::{PluginEditor, PluginInstance, PluginState};
 
 /// Generous upper bound on a WASAPI shared-mode block (samples). The plugin is
 /// set up for this max; larger blocks (rare) pass the tail through.
@@ -20,8 +20,9 @@ pub struct VstEffect {
 impl VstEffect {
     /// Load a plugin: the processor half (this effect, → audio thread) plus the
     /// editor half (→ kept on the UI thread for parameters and the GUI window).
-    pub fn load(binary: &Path) -> Result<(Self, PluginEditor)> {
-        let (instance, editor) = PluginInstance::load(binary, MAX_BLOCK, SAMPLE_RATE as f64)?;
+    /// `state` is the plugin's saved state, restored before it processes.
+    pub fn load(binary: &Path, state: Option<&PluginState>) -> Result<(Self, PluginEditor)> {
+        let (instance, editor) = PluginInstance::load(binary, MAX_BLOCK, SAMPLE_RATE as f64, state)?;
         Ok((Self { instance }, editor))
     }
 }

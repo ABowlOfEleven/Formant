@@ -78,6 +78,7 @@ fn run_vst_test(name: &str, secs: u64) -> anyhow::Result<()> {
             binary: plugin.binary.to_string_lossy().into_owned(),
             name: plugin.name.clone(),
             params: Vec::new(),
+            state: Default::default(),
         },
         pos,
     );
@@ -85,7 +86,7 @@ fn run_vst_test(name: &str, secs: u64) -> anyhow::Result<()> {
     graph.connect(vst, out);
 
     let engine = Engine::start(&config, graph)?;
-    let (effect, editor) = crate::vst::VstEffect::load(&plugin.binary)?;
+    let (effect, editor) = crate::vst::VstEffect::load(&plugin.binary, None)?;
     println!("plugin exposes {} parameters", editor.params().len());
     engine.install_effect(vst, Box::new(effect));
     drop(editor); // headless: no GUI

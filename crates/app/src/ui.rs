@@ -54,6 +54,7 @@ pub struct FormantApp {
     quitting: bool,
     session_dirty: bool,
     last_session_save: std::time::Instant,
+    last_vst_capture: std::time::Instant,
     // Tracks tab transitions so we can re-scan devices on entering Setup.
     last_tab: Option<Tab>,
     // Throttles audio device-loss recovery attempts.
@@ -123,6 +124,7 @@ impl FormantApp {
             quitting: false,
             session_dirty: false,
             last_session_save: std::time::Instant::now(),
+            last_vst_capture: std::time::Instant::now(),
             last_tab: None,
             last_recovery: None,
             undo_stack: Vec::new(),
@@ -167,15 +169,16 @@ impl FormantApp {
     /// the `Vst3` nodes in the graph. Instantiation (slow) happens here on the UI
     /// thread; the live instance is handed to the audio thread via the engine.
     fn reconcile_vsts(&mut self) {
-        /// A Vst3 node to keep loaded: its id, binary path, and stored params.
-        type VstWant = (NodeId, String, Vec<(u32, f64)>);
+        /// A Vst3 node to keep loaded: its id, binary path, stored params and
+        /// saved plugin state.
+        type VstWant = (NodeId, String, Vec<(u32, f64)>, formant_core::graph::Vst3State);
         let want: Vec<VstWant> = self
             .graph
             .nodes
             .iter()
             .filter_map(|n| match &n.params {
-                NodeParams::Vst3 { binary, params, .. } if !binary.is_empty() => {
-                    Some((n.id, binary.clone(), params.clone()))
+                NodeParams::Vst3 { binary, params, state, .. } if !binary.is_empty() => {
+                    Some((n.id, binary.clone(), params.clone(), state.clone()))
                 }
                 _ => None,
             })
@@ -195,11 +198,23 @@ impl FormantApp {
             self.editors.remove(&id); // drops the editor -> closes its window
         }
 
-        for (id, binary, stored) in want {
+        for (id, binary, stored, saved) in want {
             if self.installed_vsts.contains(&id) {
                 continue;
             }
-            match crate::vst::VstEffect::load(Path::new(&binary)) {
+            // Text that is not hex (a damaged or edited preset) gives no state,
+            // and the plugin then loads from the stored parameters.
+            let state = match (
+                formant_vst3::from_hex(&saved.component),
+                formant_vst3::from_hex(&saved.controller),
+            ) {
+                (Some(component), Some(controller)) => {
+                    Some(formant_vst3::PluginState { component, controller })
+                }
+                _ => None,
+            }
+            .filter(|s| !s.is_empty());
+            match crate::vst::VstEffect::load(Path::new(&binary), state.as_ref()) {
                 Ok((eff, editor)) => {
                     // Display list, seeded with persisted values where present.
                     let params = editor
@@ -210,7 +225,7 @@ impl FormantApp {
                                 .iter()
                                 .find(|(pid, _)| *pid == d.id)
                                 .map(|(_, v)| *v as f32)
-                                .unwrap_or(d.default as f32);
+                                .unwrap_or_else(|| editor.param_value(d.id) as f32);
                             VstParam { id: d.id, name: d.name.clone(), value }
                         })
                         .collect();
@@ -230,6 +245,48 @@ impl FormantApp {
         }
     }
 
+    /// Drop every loaded plugin. Call before the graph is replaced by a
+    /// different one (a preset, the default chain): node ids repeat between
+    /// graphs, so a plugin left loaded would keep its old settings, or be the
+    /// wrong plugin. `reconcile_vsts` then loads what the new graph names.
+    fn unload_vsts(&mut self) {
+        for id in self.installed_vsts.drain() {
+            self.engine.remove_effect(id);
+        }
+        self.node_params.clear();
+        self.editors.clear();
+    }
+
+    /// Read the full state of each loaded plugin into its node, so that a
+    /// preset, the session, or an engine restart keeps what the plugin holds
+    /// outside its parameters. Returns true if any state changed.
+    ///
+    /// The state also goes into the undo baseline and the last pushed graph.
+    /// It is not an edit to undo, and the audio thread does not use it.
+    fn capture_vst_states(&mut self, only_open: bool) -> bool {
+        let mut changed = false;
+        for (&id, editor) in &self.editors {
+            if only_open && !editor.is_open() {
+                continue;
+            }
+            let Some(state) = editor.state() else { continue };
+            let fresh = formant_core::graph::Vst3State {
+                component: formant_vst3::to_hex(&state.component),
+                controller: formant_vst3::to_hex(&state.controller),
+            };
+            for graph in [&mut self.graph, &mut self.undo_baseline, &mut self.last_pushed] {
+                if let Some(NodeParams::Vst3 { state, .. }) = graph.node_mut(id).map(|n| &mut n.params) {
+                    if *state != fresh {
+                        *state = fresh.clone();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        self.last_vst_capture = std::time::Instant::now();
+        changed
+    }
+
     fn save_config(&mut self) {
         self.config.bindings = self.engine.bindings.snapshot();
         match self.config.save() {
@@ -240,6 +297,8 @@ impl FormantApp {
 
     fn restart_engine(&mut self) {
         self.config.bindings = self.engine.bindings.snapshot();
+        // The plugins load again after the restart, from their saved state.
+        self.capture_vst_states(false);
         self.engine.stop();
         match Engine::start(&self.config, self.graph.clone()) {
             Ok(e) => {
@@ -643,6 +702,12 @@ impl eframe::App for FormantApp {
         }
         self.reconcile_vsts();
         self.drain_gui_edits();
+        // A change made in a plugin's own window can be something that is not
+        // a parameter, and the plugin does not report it. Read the state of
+        // plugins with a window now and then.
+        if self.last_vst_capture.elapsed().as_secs_f32() > 3.0 && self.capture_vst_states(true) {
+            self.session_dirty = true;
+        }
 
         // Persist the working graph as the session, throttled.
         if self.session_dirty && self.last_session_save.elapsed().as_secs_f32() > 1.5 {
@@ -668,6 +733,7 @@ impl eframe::App for FormantApp {
 impl Drop for FormantApp {
     fn drop(&mut self) {
         // Save the final session graph on exit.
+        self.capture_vst_states(false);
         let _ = formant_core::session::save(&self.graph);
     }
 }
@@ -848,7 +914,8 @@ impl FormantApp {
                     for preset in presets {
                         let w = (preset.name.len() as f32 * 7.4 + 36.0).max(90.0);
                         if hw::led_button(ui, &preset.name, false, theme::EMBER, w).clicked() {
-                            self.graph = preset.graph.clone();
+                            self.unload_vsts();
+self.graph = preset.graph.clone();
                             self.selected = None;
                             self.status = format!("loaded '{}'", preset.name);
                         }
@@ -856,7 +923,8 @@ impl FormantApp {
                     ui.add_space(12.0);
                     ui.add(egui::TextEdit::singleline(&mut self.new_preset_name).hint_text("new preset name").desired_width(140.0));
                     if hw::led_button(ui, "Save", false, theme::GOOD, 70.0).clicked() && !self.new_preset_name.trim().is_empty() {
-                        let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
+                        self.capture_vst_states(false);
+let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
                         self.status = match preset.save() {
                             Ok(_) => format!("saved '{}'", preset.name),
                             Err(e) => format!("save failed: {e}"),
@@ -1179,7 +1247,8 @@ impl FormantApp {
                 }
             });
             if ui.button("Reset to default chain").clicked() {
-                self.graph = Graph::default_chain();
+                self.unload_vsts();
+self.graph = Graph::default_chain();
                 self.selected = None;
                 self.pan = Vec2::ZERO;
                 self.zoom = 1.0;
@@ -1210,7 +1279,7 @@ impl FormantApp {
                         if ui.button("+").clicked() {
                             let pos = [-self.pan.x + 250.0, -self.pan.y + 280.0];
                             let id = self.graph.add_node(
-                                NodeParams::Vst3 { binary, name: name.clone(), params: Vec::new() },
+                                NodeParams::Vst3 { binary, name: name.clone(), params: Vec::new(), state: Default::default() },
                                 pos,
                             );
                             self.selected = Some(id);
@@ -1348,7 +1417,8 @@ impl FormantApp {
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.new_preset_name).hint_text("save current as..."));
                     if ui.button("Save").clicked() && !self.new_preset_name.trim().is_empty() {
-                        let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
+                        self.capture_vst_states(false);
+let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
                         self.status = match preset.save() {
                             Ok(_) => format!("saved '{}'", preset.name),
                             Err(e) => format!("save failed: {e}"),
@@ -1374,7 +1444,8 @@ impl FormantApp {
                                 to_export = Some(i);
                             }
                             if ui.button("Load").clicked() {
-                                self.graph = preset.graph.clone();
+                                self.unload_vsts();
+self.graph = preset.graph.clone();
                                 self.selected = None;
                                 self.status = format!("loaded '{}'", preset.name);
                             }
