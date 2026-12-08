@@ -1,0 +1,47 @@
+# Measurement bench: RNNoise (the denoiser Formant ships) against DeepFilterNet3.
+#
+# This crate is deliberately NOT a member of the Formant workspace. It has its
+# own empty [workspace] table, so `cargo build --workspace` and CI never see
+# it, and DeepFilterNet (tract, the ONNX model) never enters the app build.
+#
+#     cd crates/denoise-bench
+#     cargo run --release                          # RNNoise and DeepFilterNet3
+#     cargo run --release --no-default-features    # RNNoise only (size baseline)
+
+[package]
+name = "denoise-bench"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "denoise_lab"
+path = "src/main.rs"
+
+[features]
+default = ["dfn"]
+dfn = ["dep:deep_filter", "dep:ndarray", "dep:tract-core", "dep:tract-onnx", "dep:tract-pulse", "dep:tract-hir"]
+
+[dependencies]
+formant-core = { path = "../core" }
+nnnoiseless = { version = "0.5", default-features = false }
+# crates.io only has deep_filter 0.2.5 (2022), which predates the tract backend
+# and DeepFilterNet3. Use the upstream repository at a pinned commit instead.
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b", default-features = false, features = ["tract", "default-model"], optional = true }
+ndarray = { version = "0.15", optional = true }
+# deep_filter asks for tract "^0.21.4", but later 0.21.x releases changed the
+# API it uses (`symbol_table` and others), so it does not compile against them.
+# Pin the version from upstream's own Cargo.lock. These are only here for the
+# pin; the bench does not call tract directly.
+tract-core = { version = "=0.21.4", optional = true }
+tract-onnx = { version = "=0.21.4", optional = true }
+tract-pulse = { version = "=0.21.4", optional = true }
+tract-hir = { version = "=0.21.4", optional = true }
+
+[profile.release]
+# Same settings as the Formant workspace release profile.
+lto = "thin"
+codegen-units = 1
