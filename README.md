@@ -196,7 +196,7 @@ Formant keeps config, presets and its log in `~/.config/formant` (or in
 5. In Discord, OBS, or your game, set the microphone to that same cable.
 6. Shape your sound in the **Mixer** tab and the **Nodes** tab, or load a preset.
 
-Formant includes five presets:
+Formant includes ten presets. Five are for daily use:
 
 - **Standard Vocal** is the basic single chain. It has a high-pass filter,
   denoise, a gate, a de-esser, a compressor, an EQ, and makeup gain.
@@ -209,7 +209,15 @@ Formant includes five presets:
   heavily compressed path, and a saturated path. A Mix node combines the three
   paths again. This preset shows you how parallel routing works.
 
-All five presets are restrained. A preset that sounds impressive at the first
+Five are voice changers:
+
+- **Robot** is a flat, metallic machine voice.
+- **Radio** is a small, overdriven speaker.
+- **Giant** moves your pitch and your vocal tract down.
+- **Helium** moves them up.
+- **Cave** puts your voice far away in a large stone space.
+
+The five daily presets are restrained. A preset that sounds impressive at the first
 word usually becomes tiring after a minute. You also cannot remove heavy
 processing later in the chain.
 

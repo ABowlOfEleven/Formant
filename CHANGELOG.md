@@ -5,6 +5,11 @@ Changelog. The project uses semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Five voice-changer presets: Robot, Radio, Giant, Helium and Cave. Formant
+  writes them on the next start. Your own presets are not changed.
+
 ## [1.1.0]
 
 Formant now runs on Linux.

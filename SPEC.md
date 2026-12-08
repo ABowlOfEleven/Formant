@@ -93,7 +93,7 @@ a plugin returns with its configuration.
 
 - Presets are named snapshots of the whole graph. Formant stores them as RON
   under `%APPDATA%\Formant\presets` on Windows and `~/.config/formant/presets`
-  on Linux. It writes five factory presets on first run.
+  on Linux. It writes ten factory presets on first run.
 - Formant also saves the working graph as a session, so the app reopens exactly
   where you left it.
 - Device choices and hotkey bindings live in the config file next to the presets.
