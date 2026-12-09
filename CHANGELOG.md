@@ -20,6 +20,10 @@ Changelog. The project uses semantic versioning.
   headphones and in apps that take a stereo microphone. Add them in the node
   editor, near the end of the chain. An effect that comes after a stereo
   effect runs one time for each side. A VST3 plugin stays mono.
+- A voice test on the Mixer: Test my voice. Click it, say something, then
+  click again. Formant plays the recording in your headphones, so you hear
+  what other people hear. Other apps do not get the playback. A recording
+  can be 15 seconds long.
 - A headphone switch and level on the Mixer. They change only what you hear
   of your own voice. Other apps get your voice in both cases.
 

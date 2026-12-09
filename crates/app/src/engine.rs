@@ -9,6 +9,7 @@ use anyhow::Result;
 use formant_audio::hotkeys::{self, SharedBindings};
 use formant_audio::{Backend, Stats};
 use formant_core::backend::{AudioBackend, AudioBlock};
+use formant_core::voice_test::{VoiceTest, VoiceTestTape};
 use formant_core::{AudioEffect, Config, Controls, Graph, GraphProcessor, Meters, MuteMode, NodeId};
 
 /// Command sent from the UI thread to the audio thread to (un)install the effect
@@ -28,6 +29,8 @@ pub struct Engine {
     pub meters: Arc<Meters>,
     pub bindings: Arc<SharedBindings>,
     pub stats: Arc<Stats>,
+    /// Records what other apps get and plays it back to the headphones.
+    pub voice_test: Arc<VoiceTest>,
     pub mic_name: String,
     pub output_names: Vec<String>,
     graph: Arc<Mutex<Graph>>,
@@ -71,6 +74,8 @@ impl Engine {
         // Headphone gain at the end of the last block. The gain moves to its
         // new value across one block, so a change does not click.
         let mut monitor_gain = controls.monitor_gain();
+        let voice_test = VoiceTest::new();
+        let mut tape = VoiceTestTape::new(Arc::clone(&voice_test));
         backend.start(Box::new(move |block: AudioBlock<'_>| {
             let AudioBlock { input, main, monitor } = block;
 
@@ -118,6 +123,9 @@ impl Engine {
                 *mon = [l * monitor_gain, r * monitor_gain];
             }
             monitor_gain = target;
+            // A voice test plays at the headphone level also when the
+            // headphones are off: the user asked to hear it.
+            tape.process(main, monitor, cb_controls.monitor_level());
 
             cb_meters.set_in_peak(peak(input));
             cb_meters.set_out_peak(peak(&voice));
@@ -140,6 +148,7 @@ impl Engine {
             meters,
             bindings,
             stats,
+            voice_test,
             mic_name,
             output_names,
             graph,

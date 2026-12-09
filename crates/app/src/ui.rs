@@ -537,6 +537,37 @@ impl FormantApp {
         }
     }
 
+    /// The voice test button: record what other apps get, then hear it.
+    fn voice_test_control(&mut self, ui: &mut egui::Ui, width: f32) {
+        use formant_core::voice_test::{VoiceTestState, MAX_SECONDS};
+        let test = &self.engine.voice_test;
+        let state = test.state();
+        let (label, on, col) = match state {
+            VoiceTestState::Idle => ("TEST MY VOICE".to_owned(), false, theme::CYAN),
+            VoiceTestState::Recording => {
+                (format!("REC {:.0}s  CLICK TO HEAR", test.position_seconds().floor()), true, theme::EMBER)
+            }
+            VoiceTestState::Playing => {
+                let left = (test.length_seconds() - test.position_seconds()).max(0.0);
+                (format!("PLAYING {:.0}s  STOP", left.ceil()), true, theme::GOOD)
+            }
+        };
+        let help = format!(
+            "Hear what other people hear. Click, say something, then click again: Formant plays the recording \
+             in your headphones. Other apps do not get the playback. A recording stops by itself after {MAX_SECONDS} seconds."
+        );
+        if hw::led_toggle_named(ui, &label, "Test my voice", on, col, width).on_hover_text(help).clicked() {
+            match state {
+                VoiceTestState::Idle => test.record(),
+                VoiceTestState::Recording => test.play(),
+                VoiceTestState::Playing => test.stop(),
+            }
+        }
+        if state != VoiceTestState::Idle {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
     /// First-run welcome overlay: explain the routing model and point at Setup.
     fn welcome_overlay(&mut self, ctx: &egui::Context) {
         if self.config.seen_welcome {
@@ -911,6 +942,8 @@ impl FormantApp {
                         }
                         ui.add_space(4.0);
                         self.headphone_control(ui, side);
+                        ui.add_space(4.0);
+                        self.voice_test_control(ui, side);
                         ui.add_space(6.0);
                         hw::silk_label(ui, "MIC MODE", 10.5);
                         let cur = self.engine.controls.mode();

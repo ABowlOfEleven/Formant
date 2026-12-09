@@ -7,6 +7,7 @@
 pub mod backend;
 pub mod config;
 pub mod control;
+pub mod voice_test;
 pub mod dsp;
 pub mod engine;
 pub mod graph;

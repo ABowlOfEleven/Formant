@@ -96,6 +96,11 @@ impl Controls {
         self.monitor_gain.store(10f32.powf(db / 20.0).to_bits(), Ordering::Relaxed);
     }
 
+    /// The headphone level as a gain, whether the headphones are on or off.
+    pub fn monitor_level(&self) -> f32 {
+        f32::from_bits(self.monitor_gain.load(Ordering::Relaxed))
+    }
+
     /// The gain the audio thread applies to the headphone signal: the level,
     /// or zero when the headphones are off.
     pub fn monitor_gain(&self) -> f32 {
