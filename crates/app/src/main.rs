@@ -9,6 +9,7 @@ mod hw;
 mod logging;
 mod platform;
 mod remote;
+mod sounds;
 mod spectrum;
 mod theme;
 mod tray;

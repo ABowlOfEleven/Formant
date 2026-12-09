@@ -91,6 +91,9 @@ your presets.
 toggle, and always-open are also available. All four modes use global hotkeys that
 you can change or clear.
 
+**Soundboard.** The Sounds page plays WAV, MP3, OGG and FLAC files into your
+microphone signal and your headphones. Up to eight sounds play together.
+
 **Remote control.** A MIDI keyboard, pad or knob can mute the microphone, hold
 push-to-talk, load a preset, set the headphone level and more. In Setup, pick a
 command, click Learn and press the control. For a Stream Deck or a script, run
@@ -106,7 +109,8 @@ formant do headphones off
 The commands are `mute`, `bypass` and `headphones` (each with `on`, `off` or
 `toggle`), `mode` (`vad`, `ptt`, `toggle`, `open` or `next`), `ptt` (`down` or
 `up`), `headphone-level` (a number of decibels), `preset` (a preset name) and
-`test` (`record`, `play`, `stop` or `next`).
+`test` (`record`, `play`, `stop` or `next`), `sound` (a sound name) and
+`stop-sounds`.
 
 **Tray operation.** Close the window and the audio continues. Formant permits one
 instance only. An optional setting starts Formant when you log in. Formant

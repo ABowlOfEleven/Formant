@@ -36,6 +36,18 @@ impl Default for MonitorConfig {
     }
 }
 
+/// One soundboard sound.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SoundConfig {
+    /// The name on the pad, and the name for `formant do sound NAME`.
+    pub name: String,
+    /// The audio file. Formant reads it where it is.
+    pub path: std::path::PathBuf,
+    /// Level of this sound in decibels.
+    #[serde(default)]
+    pub gain_db: f32,
+}
+
 /// Hotkey bindings as virtual-key codes. `None` means the action is unbound
 /// (the user cleared it); the listener simply ignores unbound actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +79,8 @@ pub struct Config {
     pub monitor: MonitorConfig,
     /// MIDI keys, pads and knobs that run a command.
     pub midi: Vec<crate::command::MidiBinding>,
+    /// The soundboard.
+    pub sounds: Vec<SoundConfig>,
     /// One-time UI hints already shown to the user (e.g. the welcome panel).
     pub seen_welcome: bool,
     pub seen_tray_hint: bool,

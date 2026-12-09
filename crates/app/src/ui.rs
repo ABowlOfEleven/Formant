@@ -23,6 +23,7 @@ const NODE_SIZE: Vec2 = Vec2::new(170.0, 66.0);
 enum Tab {
     Mixer,
     Nodes,
+    Sounds,
     Setup,
 }
 
@@ -77,6 +78,8 @@ pub struct FormantApp {
     remote: crate::remote::Remote,
     /// The command picked in Setup for the next MIDI binding.
     midi_choice: String,
+    /// Decoded soundboard files, by path. An error is kept as its message.
+    sound_cache: HashMap<std::path::PathBuf, Result<formant_core::soundboard::SoundData, String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,6 +110,7 @@ impl FormantApp {
         let mut app = Self {
             remote,
             midi_choice: "mute toggle".to_string(),
+            sound_cache: HashMap::new(),
             _com: com,
             engine,
             config,
@@ -544,6 +548,121 @@ impl FormantApp {
         }
     }
 
+    /// Play the soundboard sound at `index`. The file is decoded the first
+    /// time and kept in memory after that.
+    fn play_sound(&mut self, index: usize) {
+        use std::hash::{Hash, Hasher};
+        let Some(sound) = self.config.sounds.get(index) else { return };
+        let loaded = self
+            .sound_cache
+            .entry(sound.path.clone())
+            .or_insert_with(|| crate::sounds::load(&sound.path).map_err(|e| format!("{e:#}")));
+        match loaded {
+            Ok(data) => {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                sound.path.hash(&mut hasher);
+                let gain = 10f32.powf(sound.gain_db / 20.0);
+                self.engine.play_sound(hasher.finish(), std::sync::Arc::clone(data), gain);
+            }
+            Err(e) => self.status = format!("'{}' did not play: {e}", sound.name),
+        }
+    }
+
+    /// Ask for audio files and add them to the soundboard.
+    fn add_sounds(&mut self) {
+        let picked = rfd::FileDialog::new().add_filter("Audio", &crate::sounds::EXTENSIONS).pick_files();
+        for path in picked.unwrap_or_default() {
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Sound".into());
+            // Names must differ: `formant do sound NAME` finds a sound by name.
+            let mut name = stem.clone();
+            let mut n = 2;
+            while self.config.sounds.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
+                name = format!("{stem} {n}");
+                n += 1;
+            }
+            match crate::sounds::load(&path) {
+                Ok(data) => {
+                    self.sound_cache.insert(path.clone(), Ok(data));
+                    self.config.sounds.push(formant_core::config::SoundConfig { name, path, gain_db: 0.0 });
+                    self.status = "sound added".into();
+                }
+                Err(e) => self.status = format!("{} was not added: {e:#}", path.display()),
+            }
+        }
+        self.save_config();
+    }
+
+    fn tab_sounds(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(4.0);
+            hw::rack_panel(ui, "SOUNDBOARD", theme::EMBER, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Add sounds...").on_hover_text("Add WAV, MP3, OGG or FLAC files. Formant reads each file where it is, so do not move it.").clicked() {
+                        self.add_sounds();
+                    }
+                    if ui.button("Stop all").clicked() {
+                        self.engine.stop_sounds();
+                    }
+                });
+                ui.label(
+                    RichText::new(
+                        "A sound goes to other apps and to your headphones. It does not go through your effect chain. \
+                         To play a sound from a MIDI pad or a Stream Deck, see Remote control in Setup.",
+                    )
+                    .color(theme::MUTED)
+                    .small(),
+                );
+                ui.add_space(6.0);
+                if self.config.sounds.is_empty() {
+                    hw::silk_label(ui, "no sounds yet", 11.0);
+                }
+                let mut play = None;
+                ui.horizontal_wrapped(|ui| {
+                    for (i, sound) in self.config.sounds.iter().enumerate() {
+                        let broken = matches!(self.sound_cache.get(&sound.path), Some(Err(_)));
+                        let color = if broken { theme::MUTED } else { theme::EMBER };
+                        if hw::led_button(ui, &sound.name, false, color, 150.0).clicked() {
+                            play = Some(i);
+                        }
+                    }
+                });
+                if let Some(i) = play {
+                    self.play_sound(i);
+                }
+            });
+
+            if self.config.sounds.is_empty() {
+                return;
+            }
+            ui.add_space(14.0);
+            hw::rack_panel(ui, "EDIT SOUNDS", theme::CYAN, |ui| {
+                let (mut remove, mut changed) = (None, false);
+                for (i, sound) in self.config.sounds.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        let name = ui.add(egui::TextEdit::singleline(&mut sound.name).desired_width(170.0));
+                        changed |= name.lost_focus();
+                        let level = ui
+                            .add(egui::DragValue::new(&mut sound.gain_db).range(-30.0..=12.0).speed(0.25).fixed_decimals(0).suffix(" dB"))
+                            .on_hover_text("Level of this sound.");
+                        changed |= level.drag_stopped() || level.lost_focus();
+                        if ui.button("Remove").on_hover_text("Take the sound off the soundboard. The file stays on the disk.").clicked() {
+                            remove = Some(i);
+                        }
+                        ui.label(RichText::new(sound.path.display().to_string()).color(theme::MUTED).small());
+                    });
+                }
+                if let Some(i) = remove {
+                    let sound = self.config.sounds.remove(i);
+                    self.sound_cache.remove(&sound.path);
+                    changed = true;
+                }
+                if changed {
+                    self.save_config();
+                }
+            });
+        });
+    }
+
     fn load_preset(&mut self, preset: &Preset) {
         self.unload_vsts();
         self.graph = preset.graph.clone();
@@ -589,8 +708,13 @@ impl FormantApp {
                     (TestStep::Stop, _) | (TestStep::Next, VoiceTestState::Playing) => test.stop(),
                 }
             }
-            Command::Sound(name) => self.status = format!("remote control: no sound named '{name}'"),
-            Command::StopSounds => {}
+            Command::Sound(name) => {
+                match self.config.sounds.iter().position(|s| s.name.eq_ignore_ascii_case(&name)) {
+                    Some(index) => self.play_sound(index),
+                    None => self.status = format!("remote control: no sound named '{name}'"),
+                }
+            }
+            Command::StopSounds => self.engine.stop_sounds(),
         }
     }
 
@@ -608,6 +732,10 @@ impl FormantApp {
         .map(String::from)
         .to_vec();
         all.extend(self.presets.iter().map(|p| format!("preset {}", p.name)));
+        all.extend(self.config.sounds.iter().map(|s| format!("sound {}", s.name)));
+        if !self.config.sounds.is_empty() {
+            all.push("stop-sounds".to_string());
+        }
         all
     }
 
@@ -931,6 +1059,7 @@ impl eframe::App for FormantApp {
             match self.tab {
                 Tab::Mixer => self.tab_mixer(ui),
                 Tab::Nodes => self.tab_nodes(ui),
+                Tab::Sounds => self.tab_sounds(ui),
                 Tab::Setup => self.tab_setup(ui),
             }
         });
@@ -994,6 +1123,7 @@ impl FormantApp {
                 for (tab, name) in [
                     (Tab::Mixer, "Mixer"),
                     (Tab::Nodes, "Nodes"),
+                    (Tab::Sounds, "Sounds"),
                     (Tab::Setup, "Setup"),
                 ] {
                     if tab_button(ui, name, self.tab == tab) {

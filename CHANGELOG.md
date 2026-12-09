@@ -20,6 +20,11 @@ Changelog. The project uses semantic versioning.
   headphones and in apps that take a stereo microphone. Add them in the node
   editor, near the end of the chain. An effect that comes after a stereo
   effect runs one time for each side. A VST3 plugin stays mono.
+- A soundboard, on the new Sounds page. Add WAV, MP3, OGG or FLAC files and
+  click a pad to play one. The sound goes to other apps and to your
+  headphones, and not through your effect chain. Up to eight sounds play
+  together. Each sound has its own level. A sound can be two minutes long.
+  A MIDI pad or `formant do sound NAME` plays a sound too.
 - MIDI control. A key, a pad or a knob can mute the microphone, hold
   push-to-talk, load a preset, switch the headphones, set the headphone level
   and run the voice test. In Setup, under Remote control, pick a command,

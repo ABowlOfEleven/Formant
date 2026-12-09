@@ -8,6 +8,7 @@ pub mod backend;
 pub mod config;
 pub mod command;
 pub mod control;
+pub mod soundboard;
 pub mod voice_test;
 pub mod dsp;
 pub mod engine;

@@ -19,6 +19,8 @@ enum EffectCommand {
     Install { id: NodeId, effect: Box<dyn AudioEffect> },
     Remove { id: NodeId },
     SetParam { id: NodeId, param: u32, value: f64 },
+    PlaySound { id: u64, data: formant_core::soundboard::SoundData, gain: f32 },
+    StopSounds,
 }
 
 /// Owns the running audio backend and every handle the UI needs to observe or
@@ -78,6 +80,7 @@ impl Engine {
         let mut live_gain = if controls.muted() { 0.0 } else { 1.0 };
         let voice_test = VoiceTest::new();
         let mut tape = VoiceTestTape::new(Arc::clone(&voice_test));
+        let mut sounds = formant_core::soundboard::SoundPlayer::new();
         backend.start(Box::new(move |block: AudioBlock<'_>| {
             let AudioBlock { input, main, monitor } = block;
 
@@ -89,6 +92,8 @@ impl Engine {
                     EffectCommand::SetParam { id, param, value } => {
                         processor.set_effect_param(id, param, value)
                     }
+                    EffectCommand::PlaySound { id, data, gain } => sounds.play(id, data, gain),
+                    EffectCommand::StopSounds => sounds.stop_all(),
                 }
             }
 
@@ -135,6 +140,15 @@ impl Engine {
                 *mon = [l * monitor_gain, r * monitor_gain];
             }
             monitor_gain = target;
+            // Soundboard sounds go to other apps and to the headphones. They
+            // play in the headphones also when the headphone switch is off.
+            if sounds.active() > 0 {
+                sounds.mix(main, monitor, cb_controls.monitor_level());
+                for frame in main.iter_mut().chain(monitor.iter_mut()) {
+                    frame[0] = frame[0].clamp(-1.0, 1.0);
+                    frame[1] = frame[1].clamp(-1.0, 1.0);
+                }
+            }
             // A voice test plays at the headphone level also when the
             // headphones are off: the user asked to hear it.
             tape.process(main, monitor, cb_controls.monitor_level());
@@ -198,6 +212,16 @@ impl Engine {
     /// Set a VST node's normalized parameter value.
     pub fn set_effect_param(&self, id: NodeId, param: u32, value: f64) {
         let _ = self.effect_tx.send(EffectCommand::SetParam { id, param, value });
+    }
+
+    /// Play a soundboard sound. A second call with the same id starts the
+    /// sound again.
+    pub fn play_sound(&self, id: u64, data: formant_core::soundboard::SoundData, gain: f32) {
+        let _ = self.effect_tx.send(EffectCommand::PlaySound { id, data, gain });
+    }
+
+    pub fn stop_sounds(&self) {
+        let _ = self.effect_tx.send(EffectCommand::StopSounds);
     }
 
     pub fn stop(&mut self) {
