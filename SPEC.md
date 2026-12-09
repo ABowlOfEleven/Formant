@@ -62,10 +62,13 @@ keeps the stream free of underruns over long sessions.
 
 The chain is a directed acyclic graph of nodes, not a fixed line. Each node has a
 kind and a set of parameters. The kinds are high-pass, denoise, gate, de-esser,
-compressor, EQ, saturator, pitch, autotune, warp, reverb, delay, chorus, limiter,
+compressor, EQ, saturator, pitch, autotune, warp, reverb, stereo reverb, delay, chorus, stereo chorus, limiter,
 gain, makeup, mix, and a hosted VST3 plugin.
 The processor walks the graph in topological order. It gives every node its own
 output buffer, so one signal can feed several destinations and recombine later.
+Each buffer holds a left and a right side. The two sides are the same until a
+stereo node makes them differ. After that node, each mono effect runs one time
+for each side with separate state. A VST3 plugin gets the two sides mixed.
 
 A Mix node sums all of the wires that feed it. Fan-out wires one output to
 several inputs. Together they give parallel routing: parallel compression,

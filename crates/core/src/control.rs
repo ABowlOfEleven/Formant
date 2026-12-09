@@ -4,7 +4,7 @@
 //! hotkey listener today, the tray UI later) and the audio callback, which only
 //! does relaxed atomic loads.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use crate::engine::GateOverride;
@@ -51,6 +51,10 @@ impl MuteMode {
     }
 }
 
+/// Range of the headphone level, in decibels.
+pub const MONITOR_MIN_DB: f32 = -40.0;
+pub const MONITOR_MAX_DB: f32 = 6.0;
+
 /// Shared, lock-free control state.
 #[derive(Debug)]
 pub struct Controls {
@@ -58,6 +62,10 @@ pub struct Controls {
     ptt_held: AtomicBool,
     toggle_open: AtomicBool,
     global_bypass: AtomicBool,
+    /// The user's own headphones get the signal.
+    monitor_on: AtomicBool,
+    /// Headphone level as a linear gain, stored as the bits of an `f32`.
+    monitor_gain: AtomicU32,
 }
 
 impl Controls {
@@ -67,7 +75,35 @@ impl Controls {
             ptt_held: AtomicBool::new(false),
             toggle_open: AtomicBool::new(true), // toggle starts unmuted
             global_bypass: AtomicBool::new(false),
+            monitor_on: AtomicBool::new(true),
+            monitor_gain: AtomicU32::new(1.0f32.to_bits()),
         })
+    }
+
+    /// Turn the signal to the user's own headphones on or off. Other apps
+    /// still get the voice.
+    pub fn set_monitor_on(&self, on: bool) {
+        self.monitor_on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn monitor_on(&self) -> bool {
+        self.monitor_on.load(Ordering::Relaxed)
+    }
+
+    /// Set the headphone level in decibels (0 is unchanged).
+    pub fn set_monitor_db(&self, db: f32) {
+        let db = if db.is_finite() { db.clamp(MONITOR_MIN_DB, MONITOR_MAX_DB) } else { 0.0 };
+        self.monitor_gain.store(10f32.powf(db / 20.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// The gain the audio thread applies to the headphone signal: the level,
+    /// or zero when the headphones are off.
+    pub fn monitor_gain(&self) -> f32 {
+        if self.monitor_on() {
+            f32::from_bits(self.monitor_gain.load(Ordering::Relaxed))
+        } else {
+            0.0
+        }
     }
 
     pub fn mode(&self) -> MuteMode {
@@ -156,6 +192,20 @@ mod tests {
         assert_eq!(c.gate_override(), GateOverride::ForceClosed);
         c.toggle_mute();
         assert_eq!(c.gate_override(), GateOverride::ForceOpen);
+    }
+
+    #[test]
+    fn headphones_off_gives_zero_gain_and_keeps_the_level() {
+        let c = Controls::new(MuteMode::Vad);
+        assert!((c.monitor_gain() - 1.0).abs() < 1e-6);
+        c.set_monitor_db(-6.0);
+        assert!((c.monitor_gain() - 0.501).abs() < 1e-3);
+        c.set_monitor_on(false);
+        assert_eq!(c.monitor_gain(), 0.0);
+        c.set_monitor_on(true);
+        assert!((c.monitor_gain() - 0.501).abs() < 1e-3);
+        c.set_monitor_db(f32::NAN);
+        assert!((c.monitor_gain() - 1.0).abs() < 1e-6);
     }
 
     #[test]

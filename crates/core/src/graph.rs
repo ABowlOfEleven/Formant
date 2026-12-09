@@ -17,16 +17,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::dsp::{
     Autotune, Chorus, Compressor, DeEsser, Delay, Denoise, Eq, Gate, HighPass, Limiter,
-    PitchShifter, Reverb, Saturator, Scale, SmoothedGain,
+    PitchShifter, Reverb, Saturator, Scale, SmoothedGain, StereoReverb,
 };
 use crate::dsp::compressor::{Character, CompressorSettings, Detector};
 use crate::dsp::deesser::{DeEsserSettings, DeessDetection, DeessMode};
 use crate::dsp::eq::EqSettings;
 use crate::dsp::gate::GateMode;
 use crate::dsp::limiter::LimiterSettings;
-use crate::dsp::chorus::ChorusSettings;
+use crate::dsp::chorus::{ChorusSettings, StereoChorus, StereoChorusSettings};
 use crate::dsp::delay::DelaySettings;
-use crate::dsp::reverb::{ReverbKind, ReverbSettings};
+use crate::dsp::reverb::{ReverbKind, ReverbSettings, StereoReverbSettings};
 use crate::dsp::saturator::{SatKind, SaturatorSettings};
 use crate::engine::GateOverride;
 use crate::types::Sample;
@@ -34,13 +34,13 @@ use crate::SAMPLE_RATE;
 
 pub type NodeId = u64;
 
-/// VAD probability above which a VAD-gated gate opens. Kept fairly low so speech
-/// onsets register quickly; the gate's lookahead and hold do the rest.
-const VAD_OPEN: f32 = 0.35;
-
 /// Default gate lookahead in ms (also the value older presets get on load).
+///
+/// Measured on voice recordings with `examples/chain_eval.rs`: the voice
+/// detection is about one frame ahead of the audio, so 5 ms keeps word starts
+/// whole. Each millisecond here is a millisecond of delay.
 fn default_gate_lookahead() -> f32 {
-    12.0
+    5.0
 }
 
 /// Default wet mix for effects that older presets predate (fully wet).
@@ -117,6 +117,34 @@ fn eq_settings(p: &NodeParams) -> EqSettings {
             mid_db, mid_hz, mid_q, high_db, high_hz, high_bell, proportional_q, output_db,
         },
         _ => EqSettings::default(),
+    }
+}
+
+fn default_spread() -> f32 {
+    0.5
+}
+
+fn stereo_reverb_settings(p: &NodeParams) -> StereoReverbSettings {
+    match *p {
+        NodeParams::StereoReverb { room_size, damping, mix, kind, predelay_ms, lowcut_hz, highcut_hz, modulation, width } => {
+            StereoReverbSettings {
+                base: ReverbSettings { room_size, damping, mix, kind, predelay_ms, lowcut_hz, highcut_hz, modulation },
+                width,
+            }
+        }
+        _ => StereoReverbSettings::default(),
+    }
+}
+
+fn stereo_chorus_settings(p: &NodeParams) -> StereoChorusSettings {
+    match *p {
+        NodeParams::StereoChorus { depth_ms, rate_hz, mix, base_ms, voices, feedback, highcut_hz, spread } => {
+            StereoChorusSettings {
+                base: ChorusSettings { depth_ms, rate_hz, mix, base_ms, voices, feedback, highcut_hz },
+                spread,
+            }
+        }
+        _ => StereoChorusSettings::default(),
     }
 }
 
@@ -258,11 +286,15 @@ pub enum NodeKind {
     Makeup,
     Mix,
     Vst3,
+    /// A reverb with a different tail on the left and the right.
+    StereoReverb,
+    /// A chorus that wobbles out of step on the left and the right.
+    StereoChorus,
 }
 
 impl NodeKind {
     /// Effect kinds the user can add (Input/Output are fixed).
-    pub const EFFECTS: [NodeKind; 17] = [
+    pub const EFFECTS: [NodeKind; 19] = [
         NodeKind::HighPass,
         NodeKind::Denoise,
         NodeKind::Gate,
@@ -273,8 +305,10 @@ impl NodeKind {
         NodeKind::PitchShift,
         NodeKind::Autotune,
         NodeKind::Reverb,
+        NodeKind::StereoReverb,
         NodeKind::Delay,
         NodeKind::Chorus,
+        NodeKind::StereoChorus,
         NodeKind::Pitch,
         NodeKind::Limiter,
         NodeKind::Gain,
@@ -304,7 +338,15 @@ impl NodeKind {
             NodeKind::Makeup => "Makeup",
             NodeKind::Mix => "Mix",
             NodeKind::Vst3 => "VST3",
+            NodeKind::StereoReverb => "Stereo Reverb",
+            NodeKind::StereoChorus => "Stereo Chorus",
         }
+    }
+
+    /// True for a node that makes a stereo signal from a mono one. Every
+    /// other node keeps the width of its input.
+    pub fn makes_stereo(self) -> bool {
+        matches!(self, NodeKind::StereoReverb | NodeKind::StereoChorus)
     }
 
     pub fn default_params(self) -> NodeParams {
@@ -426,6 +468,27 @@ impl NodeKind {
                 voices: 2,
                 feedback: 0.0,
                 highcut_hz: 10_000.0,
+            },
+            NodeKind::StereoReverb => NodeParams::StereoReverb {
+                room_size: 0.5,
+                damping: 0.4,
+                mix: 0.2,
+                kind: ReverbKind::Plate,
+                predelay_ms: 20.0,
+                lowcut_hz: 200.0,
+                highcut_hz: 9000.0,
+                modulation: 0.3,
+                width: 1.0,
+            },
+            NodeKind::StereoChorus => NodeParams::StereoChorus {
+                depth_ms: 2.0,
+                rate_hz: 0.6,
+                mix: 0.35,
+                base_ms: 12.0,
+                voices: 2,
+                feedback: 0.0,
+                highcut_hz: 10_000.0,
+                spread: 0.5,
             },
             NodeKind::Limiter => NodeParams::Limiter {
                 ceiling_db: -1.0,
@@ -715,6 +778,34 @@ pub enum NodeParams {
         #[serde(default)]
         state: Vst3State,
     },
+    /// The reverb with a wide tail. The fields are the same as for `Reverb`.
+    StereoReverb {
+        room_size: f32,
+        damping: f32,
+        mix: f32,
+        kind: ReverbKind,
+        predelay_ms: f32,
+        lowcut_hz: f32,
+        highcut_hz: f32,
+        modulation: f32,
+        /// 0 to 1: how far apart the left and right tails are.
+        #[serde(default = "default_full_mix")]
+        width: f32,
+    },
+    /// The chorus with a different wobble on each side. The fields are the
+    /// same as for `Chorus`.
+    StereoChorus {
+        depth_ms: f32,
+        rate_hz: f32,
+        mix: f32,
+        base_ms: f32,
+        voices: u32,
+        feedback: f32,
+        highcut_hz: f32,
+        /// 0 to 1: how far out of step the two sides are.
+        #[serde(default = "default_spread")]
+        spread: f32,
+    },
 }
 
 impl NodeParams {
@@ -740,6 +831,8 @@ impl NodeParams {
             NodeParams::Makeup { .. } => NodeKind::Makeup,
             NodeParams::Mix { .. } => NodeKind::Mix,
             NodeParams::Vst3 { .. } => NodeKind::Vst3,
+            NodeParams::StereoReverb { .. } => NodeKind::StereoReverb,
+            NodeParams::StereoChorus { .. } => NodeKind::StereoChorus,
         }
     }
 }
@@ -982,11 +1075,19 @@ impl Graph {
     /// of that is avoidable, but it is worth being able to see, because it is
     /// the number that decides whether monitoring yourself feels immediate.
     pub fn latency_samples(&self) -> usize {
+        self.latency_samples_at(0)
+    }
+
+    /// The delay the chain adds when the audio device hands over blocks of
+    /// `block` samples. Noise reduction costs less when its frames line up
+    /// with the blocks. `0` means the block size is not known, and gives the
+    /// largest figure.
+    pub fn latency_samples_at(&self, block: usize) -> usize {
         self.exec_path()
             .iter()
             .filter_map(|id| self.node(*id))
             .filter(|n| !n.bypass)
-            .map(|n| node_latency(&n.params))
+            .map(|n| node_latency(&n.params, block))
             .sum()
     }
 
@@ -1129,9 +1230,9 @@ impl Graph {
 /// Delay a single node adds, in samples. Kept in step with each processor's own
 /// `latency_samples`, but computable from parameters alone so the UI can report
 /// the total without reaching into the audio thread.
-fn node_latency(params: &NodeParams) -> usize {
+fn node_latency(params: &NodeParams, block: usize) -> usize {
     match params {
-        NodeParams::Denoise => Denoise::latency(),
+        NodeParams::Denoise => Denoise::latency_for_block(block),
         NodeParams::Gate { lookahead_ms, .. } => crate::dsp::gate::lookahead_samples(*lookahead_ms, SAMPLE_RATE),
         NodeParams::Limiter { lookahead_ms, true_peak, .. } => {
             crate::dsp::limiter::lookahead_samples(*lookahead_ms, SAMPLE_RATE)
@@ -1171,6 +1272,8 @@ enum NodeProc {
     Makeup(SmoothedGain),
     /// Output trim applied after the executor has summed the node's inputs.
     Mix(SmoothedGain),
+    StereoReverb(Box<StereoReverb>),
+    StereoChorus(Box<StereoChorus>),
 }
 
 impl NodeProc {
@@ -1239,6 +1342,12 @@ impl NodeProc {
             NodeParams::Gain { gain_db } => NodeProc::Gain(SmoothedGain::new(SAMPLE_RATE, gain_db)),
             NodeParams::Makeup { gain_db } => NodeProc::Makeup(SmoothedGain::new(SAMPLE_RATE, gain_db)),
             NodeParams::Mix { gain_db } => NodeProc::Mix(SmoothedGain::new(SAMPLE_RATE, gain_db)),
+            NodeParams::StereoReverb { .. } => {
+                NodeProc::StereoReverb(Box::new(StereoReverb::new(SAMPLE_RATE, stereo_reverb_settings(params))))
+            }
+            NodeParams::StereoChorus { .. } => {
+                NodeProc::StereoChorus(Box::new(StereoChorus::new(SAMPLE_RATE, stereo_chorus_settings(params))))
+            }
         }
     }
 
@@ -1262,6 +1371,8 @@ impl NodeProc {
             NodeProc::Gain(_) => NodeKind::Gain,
             NodeProc::Makeup(_) => NodeKind::Makeup,
             NodeProc::Mix(_) => NodeKind::Mix,
+            NodeProc::StereoReverb(_) => NodeKind::StereoReverb,
+            NodeProc::StereoChorus(_) => NodeKind::StereoChorus,
         }
     }
 
@@ -1330,6 +1441,12 @@ impl NodeProc {
             (NodeProc::Limiter(l), p @ NodeParams::Limiter { .. }) => {
                 l.configure(limiter_settings(p));
             }
+            (NodeProc::StereoReverb(r), p @ NodeParams::StereoReverb { .. }) => {
+                r.configure(stereo_reverb_settings(p));
+            }
+            (NodeProc::StereoChorus(c), p @ NodeParams::StereoChorus { .. }) => {
+                c.configure(stereo_chorus_settings(p));
+            }
             (NodeProc::Gain(g), NodeParams::Gain { gain_db }) => {
                 g.set_db(*gain_db);
             }
@@ -1359,9 +1476,9 @@ impl NodeProc {
                 }
             }
             NodeProc::Denoise(d) => {
-                for (o, &x) in output.iter_mut().zip(input) {
-                    *o = d.process(x);
-                }
+                // Whole blocks: the node adds no delay of its own when the
+                // blocks are whole RNNoise frames.
+                d.process_block(input, output);
                 *vad = d.vad();
             }
             NodeProc::Gate { gate, vad_gate } => {
@@ -1371,7 +1488,7 @@ impl NodeProc {
                         GateOverride::ForceClosed => gate.process_gated(x, false),
                         GateOverride::Auto => {
                             if *vad_gate {
-                                gate.process_gated(x, *vad > VAD_OPEN)
+                                gate.process_voice(x, *vad)
                             } else {
                                 gate.process(x)
                             }
@@ -1437,13 +1554,58 @@ impl NodeProc {
                     *o = g.process(x);
                 }
             }
+            // The executor runs these through `process_stereo`. As a mono
+            // node, the two sides are mixed.
+            NodeProc::StereoReverb(r) => {
+                for (o, &x) in output.iter_mut().zip(input) {
+                    let (l, rt) = r.process(x, x);
+                    *o = 0.5 * (l + rt);
+                }
+            }
+            NodeProc::StereoChorus(c) => {
+                for (o, &x) in output.iter_mut().zip(input) {
+                    let (l, rt) = c.process(x, x);
+                    *o = 0.5 * (l + rt);
+                }
+            }
+        }
+    }
+
+    /// Run a node that makes its own left and right. Returns false for every
+    /// other node, with nothing written.
+    fn process_stereo(&mut self, input: [&[Sample]; 2], output: [&mut [Sample]; 2]) -> bool {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.iter().zip(in_r).zip(out_l.iter_mut().zip(out_r.iter_mut()));
+        match self {
+            NodeProc::StereoReverb(r) => {
+                for ((&l, &rt), (ol, or)) in frames {
+                    (*ol, *or) = r.process(l, rt);
+                }
+                true
+            }
+            NodeProc::StereoChorus(c) => {
+                for ((&l, &rt), (ol, or)) in frames {
+                    (*ol, *or) = c.process(l, rt);
+                }
+                true
+            }
+            _ => false,
         }
     }
 }
 
 /// Executes a [`Graph`] on the audio thread.
+///
+/// The signal is stereo all the way through. The input is mono, so both sides
+/// are the same until a node makes them differ (see
+/// [`NodeKind::makes_stereo`]). After such a node, every mono effect runs one
+/// time for each side, with its own state for the right side.
 pub struct GraphProcessor {
     procs: HashMap<NodeId, NodeProc>,
+    /// A second processor for the right side, for each node whose input is
+    /// stereo.
+    procs_right: HashMap<NodeId, NodeProc>,
     /// Host-supplied effects for `Vst3` nodes (installed via the handoff).
     effects: HashMap<NodeId, Box<dyn AudioEffect>>,
     kinds: HashMap<NodeId, NodeKind>,
@@ -1451,15 +1613,20 @@ pub struct GraphProcessor {
     order: Vec<NodeId>,
     /// Direct inputs feeding each node (summed when more than one).
     upstreams: HashMap<NodeId, Vec<NodeId>>,
+    /// True for each node whose input has a different left and right.
+    stereo_in: HashMap<NodeId, bool>,
     /// The Output node, if any.
     output: Option<NodeId>,
     /// A soloed node whose signal replaces the output, if any.
     solo: Option<NodeId>,
-    /// Reusable per-node output buffers, so the DAG can fan out and merge.
-    node_bufs: HashMap<NodeId, Vec<Sample>>,
+    /// Reusable per-node output buffers (left, right), so the DAG can fan out
+    /// and merge. Both sides are always filled.
+    node_bufs: HashMap<NodeId, [Vec<Sample>; 2]>,
     bypass: HashMap<NodeId, bool>,
-    a: Vec<Sample>,
-    b: Vec<Sample>,
+    a: [Vec<Sample>; 2],
+    b: [Vec<Sample>; 2],
+    /// Right side scratch for the mono [`process`](Self::process).
+    mono_right: Vec<Sample>,
     last_vad: f32,
     last_gr_db: f32,
     pub gate_override: GateOverride,
@@ -1469,16 +1636,19 @@ impl GraphProcessor {
     pub fn new(graph: &Graph) -> Self {
         let mut p = Self {
             procs: HashMap::new(),
+            procs_right: HashMap::new(),
             effects: HashMap::new(),
             kinds: HashMap::new(),
             order: Vec::new(),
             upstreams: HashMap::new(),
+            stereo_in: HashMap::new(),
             output: None,
             solo: None,
             node_bufs: HashMap::new(),
             bypass: HashMap::new(),
-            a: Vec::new(),
-            b: Vec::new(),
+            a: [Vec::new(), Vec::new()],
+            b: [Vec::new(), Vec::new()],
+            mono_right: Vec::new(),
             last_vad: 0.0,
             last_gr_db: 0.0,
             gate_override: GateOverride::Auto,
@@ -1509,9 +1679,11 @@ impl GraphProcessor {
     pub fn apply_graph(&mut self, graph: &Graph) {
         // Drop processors/effects/buffers for removed nodes.
         self.procs.retain(|id, _| graph.node(*id).is_some());
+        self.procs_right.retain(|id, _| graph.node(*id).is_some());
         self.effects.retain(|id, _| graph.node(*id).is_some());
         self.kinds.retain(|id, _| graph.node(*id).is_some());
         self.node_bufs.retain(|id, _| graph.node(*id).is_some());
+        self.bypass.retain(|id, _| graph.node(*id).is_some());
 
         for node in &graph.nodes {
             self.bypass.insert(node.id, node.bypass);
@@ -1531,6 +1703,37 @@ impl GraphProcessor {
         self.upstreams = graph.upstreams_map();
         self.output = graph.output_id();
         self.solo = graph.solo_node();
+
+        // Find where the signal is stereo. In execution order, each node's
+        // inputs are known before the node itself.
+        self.stereo_in.clear();
+        let mut stereo_out: HashMap<NodeId, bool> = HashMap::new();
+        for id in &self.order {
+            let Some(node) = graph.node(*id) else { continue };
+            let kind = node.params.kind();
+            let wide_in = self
+                .upstreams
+                .get(id)
+                .is_some_and(|ups| ups.iter().any(|u| stereo_out.get(u).copied().unwrap_or(false)));
+            self.stereo_in.insert(*id, wide_in);
+            stereo_out.insert(*id, wide_in || (kind.makes_stereo() && !node.bypass));
+
+            // A mono effect with a stereo input needs its own state for the
+            // right side. A plugin and a node that makes stereo do not.
+            let needs_right = wide_in
+                && !kind.makes_stereo()
+                && !matches!(kind, NodeKind::Vst3 | NodeKind::Input | NodeKind::Output);
+            if needs_right {
+                match self.procs_right.get_mut(id) {
+                    Some(proc) if same_kind(proc, node) => proc.set_params(&node.params),
+                    _ => {
+                        self.procs_right.insert(*id, NodeProc::new(&node.params));
+                    }
+                }
+            } else {
+                self.procs_right.remove(id);
+            }
+        }
     }
 
     pub fn vad(&self) -> f32 {
@@ -1541,92 +1744,151 @@ impl GraphProcessor {
         self.last_gr_db
     }
 
+    /// Process one block to a mono output: the two sides mixed. For a graph
+    /// with no stereo node this is the signal itself.
     pub fn process(&mut self, input: &[Sample], output: &mut [Sample]) {
+        let mut right = std::mem::take(&mut self.mono_right);
+        right.resize(input.len(), 0.0);
+        self.process_stereo(input, output, &mut right);
+        for (o, r) in output.iter_mut().zip(&right) {
+            *o = 0.5 * (*o + *r);
+        }
+        self.mono_right = right;
+    }
+
+    /// Process one block of mono input to a left and a right output. All
+    /// three have the same length.
+    pub fn process_stereo(&mut self, input: &[Sample], left: &mut [Sample], right: &mut [Sample]) {
         let n = input.len();
         if self.order.is_empty() {
-            output.copy_from_slice(input);
+            left.copy_from_slice(input);
+            right.copy_from_slice(input);
             return;
         }
         // One reusable output buffer per node, plus the gather/scratch pair.
         for id in &self.order {
-            self.node_bufs.entry(*id).or_default().resize(n, 0.0);
+            for side in self.node_bufs.entry(*id).or_default() {
+                side.resize(n, 0.0);
+            }
         }
-        self.a.resize(n, 0.0);
-        self.b.resize(n, 0.0);
+        for side in self.a.iter_mut().chain(self.b.iter_mut()) {
+            side.resize(n, 0.0);
+        }
 
         // Take the proc/effect maps out to satisfy the borrow checker while we
         // also touch a/b/last_vad. Cheap (pointer swap), no allocation.
         let mut procs = std::mem::take(&mut self.procs);
+        let mut procs_right = std::mem::take(&mut self.procs_right);
         let mut effects = std::mem::take(&mut self.effects);
+        let [a_l, a_r] = &mut self.a;
+        let [b_l, b_r] = &mut self.b;
 
         for idx in 0..self.order.len() {
             let id = self.order[idx];
             let kind = self.kinds.get(&id).copied().unwrap_or(NodeKind::Output);
+            let wide_in = self.stereo_in.get(&id).copied().unwrap_or(false);
 
             // -- Gather this node's input into `a` --
             if kind == NodeKind::Input {
-                self.a[..n].copy_from_slice(input);
+                a_l[..n].copy_from_slice(input);
+                a_r[..n].copy_from_slice(input);
             } else {
                 match self.upstreams.get(&id) {
                     Some(ups) if !ups.is_empty() => {
-                        self.a[..n].copy_from_slice(&self.node_bufs[&ups[0]][..n]);
+                        let [first_l, first_r] = &self.node_bufs[&ups[0]];
+                        a_l[..n].copy_from_slice(&first_l[..n]);
+                        a_r[..n].copy_from_slice(&first_r[..n]);
                         for u in &ups[1..] {
-                            let src = &self.node_bufs[u];
-                            for (a, s) in self.a[..n].iter_mut().zip(&src[..n]) {
+                            let [src_l, src_r] = &self.node_bufs[u];
+                            for (a, s) in a_l[..n].iter_mut().zip(&src_l[..n]) {
+                                *a += s;
+                            }
+                            for (a, s) in a_r[..n].iter_mut().zip(&src_r[..n]) {
                                 *a += s;
                             }
                         }
                     }
-                    _ => self.a[..n].fill(0.0),
+                    _ => {
+                        a_l[..n].fill(0.0);
+                        a_r[..n].fill(0.0);
+                    }
                 }
             }
 
-            // -- Process `a` → `b` --
+            // -- Process `a` -> `b` --
             let bypassed = self.bypass.get(&id).copied().unwrap_or(false);
             if bypassed || kind == NodeKind::Input || kind == NodeKind::Output {
-                self.b[..n].copy_from_slice(&self.a[..n]);
+                b_l[..n].copy_from_slice(&a_l[..n]);
+                b_r[..n].copy_from_slice(&a_r[..n]);
             } else if kind == NodeKind::Vst3 {
-                match effects.get_mut(&id) {
-                    Some(effect) => effect.process(&self.a[..n], &mut self.b[..n]),
-                    None => self.b[..n].copy_from_slice(&self.a[..n]),
+                // A plugin runs as a mono effect for now. A stereo input is
+                // mixed to mono for it.
+                if wide_in {
+                    for (l, r) in a_l[..n].iter_mut().zip(&a_r[..n]) {
+                        *l = 0.5 * (*l + *r);
+                    }
                 }
+                match effects.get_mut(&id) {
+                    Some(effect) => effect.process(&a_l[..n], &mut b_l[..n]),
+                    None => b_l[..n].copy_from_slice(&a_l[..n]),
+                }
+                b_r[..n].copy_from_slice(&b_l[..n]);
             } else if let Some(proc) = procs.get_mut(&id) {
-                proc.process(
-                    &self.a[..n],
-                    &mut self.b[..n],
-                    &mut self.last_vad,
-                    &mut self.last_gr_db,
-                    self.gate_override,
-                );
+                if !proc.process_stereo([&a_l[..n], &a_r[..n]], [&mut b_l[..n], &mut b_r[..n]]) {
+                    proc.process(
+                        &a_l[..n],
+                        &mut b_l[..n],
+                        &mut self.last_vad,
+                        &mut self.last_gr_db,
+                        self.gate_override,
+                    );
+                    match procs_right.get_mut(&id) {
+                        Some(right_proc) if wide_in => {
+                            // The right side follows the left side's voice
+                            // detection, and its meter readings are not kept.
+                            let mut vad = self.last_vad;
+                            let mut gr_db = 0.0;
+                            right_proc.process(&a_r[..n], &mut b_r[..n], &mut vad, &mut gr_db, self.gate_override);
+                        }
+                        _ => b_r[..n].copy_from_slice(&b_l[..n]),
+                    }
+                }
             } else {
-                self.b[..n].copy_from_slice(&self.a[..n]);
+                b_l[..n].copy_from_slice(&a_l[..n]);
+                b_r[..n].copy_from_slice(&a_r[..n]);
             }
 
             // -- Store `b` as this node's output --
-            self.node_bufs.get_mut(&id).unwrap()[..n].copy_from_slice(&self.b[..n]);
+            let [out_l, out_r] = self.node_bufs.get_mut(&id).unwrap();
+            out_l[..n].copy_from_slice(&b_l[..n]);
+            out_r[..n].copy_from_slice(&b_r[..n]);
         }
         self.procs = procs;
+        self.procs_right = procs_right;
         self.effects = effects;
 
         // A soloed node's signal replaces the output, for auditioning one node.
         let soloed = self.solo.and_then(|s| self.node_bufs.get(&s));
-        if let Some(buf) = soloed {
-            output.copy_from_slice(&buf[..n]);
-        } else {
-            // Final output: the Output node's buffer, or the raw input passed
-            // through if the Output is unwired (so disconnecting it never goes
-            // silent).
-            match self.output {
-                Some(out) if self.upstreams.get(&out).is_some_and(|u| !u.is_empty()) => {
-                    output.copy_from_slice(&self.node_bufs[&out][..n]);
-                }
-                _ => output.copy_from_slice(input),
+        // Otherwise the Output node's buffer, or the raw input passed through
+        // if the Output is unwired (so disconnecting it never goes silent).
+        let wired = self
+            .output
+            .filter(|out| self.upstreams.get(out).is_some_and(|u| !u.is_empty()))
+            .and_then(|out| self.node_bufs.get(&out));
+        match soloed.or(wired) {
+            Some([buf_l, buf_r]) => {
+                left.copy_from_slice(&buf_l[..n]);
+                right.copy_from_slice(&buf_r[..n]);
+            }
+            None => {
+                left.copy_from_slice(input);
+                right.copy_from_slice(input);
             }
         }
 
         // Last line of defense before the device and the virtual mic: a NaN or
         // inf from any node (or a plugin) becomes silence, never a noise burst.
-        for v in output.iter_mut() {
+        for v in left.iter_mut().chain(right.iter_mut()) {
             if !v.is_finite() {
                 *v = 0.0;
             }
@@ -1999,8 +2261,12 @@ mod tests {
         assert!(total > 0, "noise reduction and the gate both cost time");
 
         let ms = total as f32 / SAMPLE_RATE as f32 * 1000.0;
-        // Noise reduction is 20 ms of this and the gate lookahead is 12 ms.
-        assert!(ms < 35.0, "the default chain must stay comfortable to monitor live: {ms} ms");
+        // At worst, noise reduction is 20 ms of this. The gate lookahead is
+        // 5 ms.
+        assert!(ms < 28.0, "the default chain must stay comfortable to monitor live: {ms} ms");
+        // With 10 ms device blocks, noise reduction is 10 ms.
+        let aligned = g.latency_samples_at(480) as f32 / SAMPLE_RATE as f32 * 1000.0;
+        assert!(aligned < 18.0, "{aligned} ms");
 
         // Bypassing a node takes its delay out of the total.
         let denoise = g.nodes.iter().find(|n| n.params.kind() == NodeKind::Denoise).unwrap().id;
@@ -2011,6 +2277,92 @@ mod tests {
             total - Denoise::latency(),
             "a bypassed node should not be charged for"
         );
+    }
+
+    /// Input -> `effects` in order -> Output.
+    fn chain_of(effects: &[NodeKind]) -> Graph {
+        Graph::linear(effects.iter().map(|k| k.default_params()).collect())
+    }
+
+    fn run_stereo(graph: &Graph, blocks: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut p = GraphProcessor::new(graph);
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for b in 0..blocks {
+            let input: Vec<f32> = (0..480).map(|i| (((b * 480 + i) as f32) * 0.05).sin() * 0.3).collect();
+            let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+            p.process_stereo(&input, &mut l, &mut r);
+            left.extend(l);
+            right.extend(r);
+        }
+        (left, right)
+    }
+
+    fn sides_differ(left: &[f32], right: &[f32]) -> bool {
+        left.iter().zip(right).any(|(l, r)| (l - r).abs() > 1e-4)
+    }
+
+    #[test]
+    fn a_chain_with_no_stereo_node_has_the_same_left_and_right() {
+        let (l, r) = run_stereo(&Graph::default_chain(), 100);
+        assert!(l.iter().any(|v| v.abs() > 1e-3), "no signal");
+        assert_eq!(l, r);
+    }
+
+    #[test]
+    fn stereo_nodes_make_the_sides_differ() {
+        for kind in [NodeKind::StereoReverb, NodeKind::StereoChorus] {
+            let (l, r) = run_stereo(&chain_of(&[kind]), 100);
+            assert!(sides_differ(&l, &r), "{kind:?} left the signal mono");
+            assert!(l.iter().chain(&r).all(|v| v.is_finite()));
+        }
+    }
+
+    #[test]
+    fn a_bypassed_stereo_node_leaves_the_signal_mono() {
+        let mut g = chain_of(&[NodeKind::StereoReverb]);
+        let id = g.nodes.iter().find(|n| n.params.kind() == NodeKind::StereoReverb).unwrap().id;
+        g.node_mut(id).unwrap().bypass = true;
+        let (l, r) = run_stereo(&g, 20);
+        assert_eq!(l, r);
+    }
+
+    #[test]
+    fn mono_effects_after_a_stereo_node_keep_the_width() {
+        // Each of these runs one time for each side, with its own state.
+        let (l, r) = run_stereo(
+            &chain_of(&[NodeKind::StereoChorus, NodeKind::Eq, NodeKind::Compressor, NodeKind::Limiter, NodeKind::Makeup]),
+            100,
+        );
+        assert!(sides_differ(&l, &r), "the effects after the chorus made it mono");
+        assert!(l.iter().chain(&r).all(|v| v.is_finite()));
+        // Both sides are still about as loud as each other.
+        let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        let db = 20.0 * (rms(&l) / rms(&r)).log10();
+        assert!(db.abs() < 1.5, "sides differ by {db:.2} dB");
+    }
+
+    #[test]
+    fn mono_process_mixes_a_stereo_graph_down() {
+        let g = chain_of(&[NodeKind::StereoChorus]);
+        let (l, r) = run_stereo(&g, 10);
+        let mut p = GraphProcessor::new(&g);
+        let mut mono = Vec::new();
+        for b in 0..10 {
+            let input: Vec<f32> = (0..480).map(|i| (((b * 480 + i) as f32) * 0.05).sin() * 0.3).collect();
+            let mut out = vec![0.0; 480];
+            p.process(&input, &mut out);
+            mono.extend(out);
+        }
+        for ((m, l), r) in mono.iter().zip(&l).zip(&r) {
+            assert!((m - 0.5 * (l + r)).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn noise_reduction_costs_one_frame_when_blocks_are_whole_frames() {
+        let g = Graph::default_chain();
+        assert_eq!(g.latency_samples() - g.latency_samples_at(480), 480);
+        assert_eq!(g.latency_samples_at(0), g.latency_samples());
     }
 
     #[test]

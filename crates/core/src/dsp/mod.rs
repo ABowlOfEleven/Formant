@@ -42,7 +42,7 @@ pub use oversample::Oversampler;
 pub use pitch::PitchShifter;
 pub use pitch_detect::PitchDetector;
 pub use psola::Psola;
-pub use reverb::Reverb;
+pub use reverb::{Reverb, StereoReverb};
 pub use saturator::Saturator;
 pub use smooth::{Smoothed, SmoothedGain};
 

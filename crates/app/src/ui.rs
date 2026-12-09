@@ -496,6 +496,47 @@ impl FormantApp {
         }
     }
 
+    /// The headphone switch and level. It changes what the user hears of
+    /// their own voice; other apps get the voice in both cases.
+    fn headphone_control(&mut self, ui: &mut egui::Ui, width: f32) {
+        use formant_core::control::{MONITOR_MAX_DB, MONITOR_MIN_DB};
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            let level_width = 74.0;
+            let on = self.config.monitor.on;
+            let (label, col) = if on { ("HEADPHONES", theme::GOOD) } else { ("HEADPHONES OFF", theme::MUTED) };
+            if hw::led_toggle_named(ui, label, "Headphones", on, col, width - level_width - ui.spacing().item_spacing.x)
+                .on_hover_text(
+                    "Hear your own voice in your headphones. Turn it off if the delay makes it hard to talk: \
+                     other apps still get your voice.",
+                )
+                .clicked()
+            {
+                self.config.monitor.on = !on;
+                changed = true;
+            }
+            let level = egui::DragValue::new(&mut self.config.monitor.level_db)
+                .range(MONITOR_MIN_DB..=MONITOR_MAX_DB)
+                .speed(0.25)
+                .fixed_decimals(0)
+                .suffix(" dB");
+            let response = ui
+                .add_sized([level_width, ui.spacing().interact_size.y], level)
+                .on_hover_text("How loud your own voice is in your headphones. It does not change what other apps get.");
+            // The level follows the drag at once. The file is written one
+            // time, when the drag or the typing ends.
+            if response.changed() {
+                self.engine.controls.set_monitor_db(self.config.monitor.level_db);
+            }
+            changed |= response.drag_stopped() || response.lost_focus();
+        });
+        if changed {
+            self.engine.controls.set_monitor_on(self.config.monitor.on);
+            self.engine.controls.set_monitor_db(self.config.monitor.level_db);
+            let _ = self.config.save();
+        }
+    }
+
     /// First-run welcome overlay: explain the routing model and point at Setup.
     fn welcome_overlay(&mut self, ctx: &egui::Context) {
         if self.config.seen_welcome {
@@ -822,7 +863,10 @@ impl FormantApp {
 
                     let side = 214.0;
                     let screen_w = (ui.available_width() - side - 16.0).max(260.0);
-                    let delay_ms = self.graph.latency_samples() as f32 / formant_core::SAMPLE_RATE as f32 * 1000.0;
+                    // Noise reduction costs less when the device's blocks are
+                    // whole frames, so the figure depends on the block size.
+                    let block = self.engine.stats.capture_block.load(std::sync::atomic::Ordering::Relaxed) as usize;
+                    let delay_ms = self.graph.latency_samples_at(block) as f32 / formant_core::SAMPLE_RATE as f32 * 1000.0;
                     let io_ms = self.engine.stats.io_delay_ms(formant_core::backend::OutputRole::Monitor);
                     let bands = self.spectrum.bands;
                     let description = format!(
@@ -865,6 +909,8 @@ impl FormantApp {
                         {
                             self.engine.controls.toggle_bypass();
                         }
+                        ui.add_space(4.0);
+                        self.headphone_control(ui, side);
                         ui.add_space(6.0);
                         hw::silk_label(ui, "MIC MODE", 10.5);
                         let cur = self.engine.controls.mode();
@@ -1722,6 +1768,8 @@ fn kind_help(kind: NodeKind) -> &'static str {
         NodeKind::Makeup => "Final output volume - bring the processed signal back up to the level you want.",
         NodeKind::Mix => "Combines multiple wires into one by summing them. Wire several branches in for parallel chains: parallel compression, blend-in saturation, or dry/wet (control each branch's level with a Gain before it).",
         NodeKind::Vst3 => "A third-party VST3 plugin added to your chain. Open its editor for its own controls.",
+        NodeKind::StereoReverb => "A reverb with a different tail on the left and the right, so the space sounds wide around your voice. Put it near the end of the chain: the effects after it run one time for each side.",
+        NodeKind::StereoChorus => "A chorus that wobbles out of step on the left and the right, so your voice spreads across both sides. Put it near the end of the chain: the effects after it run one time for each side.",
     }
 }
 

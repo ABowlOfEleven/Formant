@@ -49,6 +49,8 @@ impl Engine {
         let stats = backend.stats();
 
         let controls = Controls::new(MuteMode::Vad);
+        controls.set_monitor_on(config.monitor.on);
+        controls.set_monitor_db(config.monitor.level_db);
         let meters = Arc::new(Meters::default());
         let graph = Arc::new(Mutex::new(initial_graph.clone()));
         let graph_dirty = Arc::new(AtomicBool::new(true));
@@ -62,8 +64,13 @@ impl Engine {
         let cb_dirty = Arc::clone(&graph_dirty);
         let cb_controls = Arc::clone(&controls);
         let cb_meters = Arc::clone(&meters);
-        // The effect chain is mono for now; its result goes to both channels.
+        let mut left: Vec<f32> = Vec::with_capacity(4096);
+        let mut right: Vec<f32> = Vec::with_capacity(4096);
+        // The two sides mixed, for the meters.
         let mut voice: Vec<f32> = Vec::with_capacity(4096);
+        // Headphone gain at the end of the last block. The gain moves to its
+        // new value across one block, so a change does not click.
+        let mut monitor_gain = controls.monitor_gain();
         backend.start(Box::new(move |block: AudioBlock<'_>| {
             let AudioBlock { input, main, monitor } = block;
 
@@ -86,20 +93,31 @@ impl Engine {
                 }
             }
 
-            voice.clear();
-            voice.resize(input.len(), 0.0);
+            let n = input.len();
+            left.clear();
+            left.resize(n, 0.0);
+            right.clear();
+            right.resize(n, 0.0);
             if cb_controls.global_bypass() {
-                voice.copy_from_slice(input); // dry passthrough
+                left.copy_from_slice(input); // dry passthrough
+                right.copy_from_slice(input);
             } else {
                 processor.gate_override = cb_controls.gate_override();
-                processor.process(input, &mut voice);
+                processor.process_stereo(input, &mut left, &mut right);
             }
+            voice.clear();
+            voice.extend(left.iter().zip(right.iter()).map(|(l, r)| 0.5 * (l + r)));
 
-            // Other apps and the user's headphones get the same signal.
-            for ((out, mon), &v) in main.iter_mut().zip(monitor.iter_mut()).zip(voice.iter()) {
-                *out = [v, v];
-                *mon = [v, v];
+            // Other apps get the signal as it is. The user's headphones get
+            // it at the headphone level, or not at all.
+            let target = cb_controls.monitor_gain();
+            let step = (target - monitor_gain) / n.max(1) as f32;
+            for (((out, mon), &l), &r) in main.iter_mut().zip(monitor.iter_mut()).zip(left.iter()).zip(right.iter()) {
+                monitor_gain += step;
+                *out = [l, r];
+                *mon = [l * monitor_gain, r * monitor_gain];
             }
+            monitor_gain = target;
 
             cb_meters.set_in_peak(peak(input));
             cb_meters.set_out_peak(peak(&voice));

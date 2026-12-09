@@ -46,6 +46,9 @@ pub struct Chorus {
     tone: OnePoleLp,
     tone_on: bool,
     last_wet: f32,
+    /// Added to the LFO phase, in cycles. The stereo chorus sets it on the
+    /// right channel so the two sides wobble out of step.
+    phase_offset: f32,
 }
 
 /// Longest base plus depth, plus room for interpolation.
@@ -66,6 +69,7 @@ impl Chorus {
             tone: OnePoleLp::new(sample_rate, settings.highcut_hz),
             tone_on: false,
             last_wet: 0.0,
+            phase_offset: 0.0,
         };
         c.configure(settings);
         c
@@ -115,7 +119,7 @@ impl Chorus {
         let mut wet = 0.0;
         for v in 0..n {
             // Spread the voices evenly around the LFO cycle.
-            let lfo = (TAU * (self.phase + v as f32 / n as f32)).sin();
+            let lfo = (TAU * (self.phase + self.phase_offset + v as f32 / n as f32)).sin();
             let delay = ((base + depth * lfo) * 0.001 * self.sample_rate).max(2.0);
             wet += self.read(delay);
         }
@@ -129,6 +133,82 @@ impl Chorus {
         self.phase = (self.phase + self.s.rate_hz / self.sample_rate).fract();
         let mix = self.mix.next();
         x * (1.0 - mix) + wet * mix
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StereoChorusSettings {
+    pub base: ChorusSettings,
+    /// 0 to 1: how far out of step the left and right wobble are. 0 is the
+    /// same on both sides, 1 is opposite.
+    pub spread: f32,
+}
+
+impl Default for StereoChorusSettings {
+    fn default() -> Self {
+        Self { base: ChorusSettings::default(), spread: 0.5 }
+    }
+}
+
+/// A chorus for each side, with the right one's LFO shifted. The copies then
+/// move against each other and the voice spreads across the stereo field.
+#[derive(Debug, Clone)]
+pub struct StereoChorus {
+    left: Chorus,
+    right: Chorus,
+}
+
+impl StereoChorus {
+    pub fn new(sample_rate: u32, settings: StereoChorusSettings) -> Self {
+        let mut c = Self {
+            left: Chorus::new(sample_rate, settings.base),
+            right: Chorus::new(sample_rate, settings.base),
+        };
+        c.configure(settings);
+        c
+    }
+
+    pub fn configure(&mut self, settings: StereoChorusSettings) {
+        self.left.configure(settings.base);
+        self.right.configure(settings.base);
+        // Half a cycle at full spread.
+        self.right.phase_offset = 0.5 * settings.spread.clamp(0.0, 1.0);
+    }
+
+    /// One frame in, one frame out.
+    #[inline]
+    pub fn process(&mut self, left: Sample, right: Sample) -> (Sample, Sample) {
+        (self.left.process(left), self.right.process(right))
+    }
+}
+
+#[cfg(test)]
+mod stereo_tests {
+    use super::*;
+
+    fn run(spread: f32) -> (Vec<f32>, Vec<f32>) {
+        let base = ChorusSettings { mix: 1.0, depth_ms: 4.0, rate_hz: 1.5, ..Default::default() };
+        let mut c = StereoChorus::new(48_000, StereoChorusSettings { base, spread });
+        (0..48_000)
+            .map(|i| {
+                let x = (TAU * 300.0 * i as f32 / 48_000.0).sin();
+                c.process(x, x)
+            })
+            .unzip()
+    }
+
+    #[test]
+    fn spread_makes_the_sides_differ() {
+        let (l, r) = run(0.5);
+        let diff: f32 = l.iter().zip(&r).map(|(a, b)| (a - b).abs()).sum::<f32>() / l.len() as f32;
+        assert!(diff > 0.05, "sides are too alike: mean difference {diff}");
+        assert!(l.iter().chain(&r).all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn no_spread_is_the_same_on_both_sides() {
+        let (l, r) = run(0.0);
+        assert!(l.iter().zip(&r).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 }
 

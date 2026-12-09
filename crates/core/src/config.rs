@@ -19,6 +19,23 @@ pub struct DeviceConfig {
 }
 
 
+/// What the user hears of their own voice.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorConfig {
+    /// Send the voice to the user's own headphones. Other apps get it in both
+    /// cases.
+    pub on: bool,
+    /// Headphone level in decibels (0 is unchanged).
+    pub level_db: f32,
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self { on: true, level_db: 0.0 }
+    }
+}
+
 /// Hotkey bindings as virtual-key codes. `None` means the action is unbound
 /// (the user cleared it); the listener simply ignores unbound actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +64,7 @@ impl Default for Bindings {
 pub struct Config {
     pub devices: DeviceConfig,
     pub bindings: Bindings,
+    pub monitor: MonitorConfig,
     /// One-time UI hints already shown to the user (e.g. the welcome panel).
     pub seen_welcome: bool,
     pub seen_tray_hint: bool,
@@ -87,5 +105,13 @@ mod tests {
         let back: Config = ron::from_str(&text).unwrap();
         assert_eq!(back.devices.mic, cfg.devices.mic);
         assert_eq!(back.devices.outputs, cfg.devices.outputs);
+        assert_eq!(back.monitor, cfg.monitor);
+    }
+
+    #[test]
+    fn a_config_from_before_the_headphone_control_has_headphones_on() {
+        let cfg: Config = ron::from_str("(devices: (mic: \"m\", outputs: []))").unwrap();
+        assert!(cfg.monitor.on);
+        assert_eq!(cfg.monitor.level_db, 0.0);
     }
 }

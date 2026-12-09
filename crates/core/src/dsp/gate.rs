@@ -14,6 +14,14 @@ pub(crate) fn lookahead_samples(ms: f32, sample_rate: u32) -> usize {
     crate::dsp::ms_to_buffer_len(ms, MAX_LOOKAHEAD_MS, sample_rate)
 }
 
+/// Voice detection value above which the gate opens with no other evidence.
+/// Kept fairly low so that word starts register quickly.
+pub const VAD_SURE: f32 = 0.35;
+
+/// Voice detection value above which the gate opens if the level is also
+/// above the threshold.
+pub const VAD_MAYBE: f32 = 0.1;
+
 /// What happens to the signal while the gate is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum GateMode {
@@ -226,6 +234,36 @@ impl Gate {
         self.apply(self.is_open, x)
     }
 
+    /// Process with the voice detection value of the noise reduction
+    /// (0 to 1), on a signal that the noise reduction has cleaned.
+    ///
+    /// A sure detection opens the gate by itself. The detection is slow to be
+    /// sure on a soft word start, so a weaker detection also opens the gate
+    /// when the level is above the threshold. The level alone does not open
+    /// it: a click or a knock has no voice in it.
+    #[inline]
+    pub fn process_voice(&mut self, x: Sample, vad: f32) -> Sample {
+        let level = self.sidechain(x).abs();
+        let coef = if level > self.env { self.env_atk } else { self.env_rel };
+        self.env = coef * self.env + (1.0 - coef) * level;
+
+        let level_gate = if self.is_open { self.close_thresh } else { self.open_thresh };
+        let voice = vad > VAD_SURE || (vad > VAD_MAYBE && self.env > level_gate);
+        if self.is_open {
+            if voice {
+                self.hold = self.hold_samples;
+            } else if self.hold > 0 {
+                self.hold -= 1;
+            } else {
+                self.is_open = false;
+            }
+        } else if voice {
+            self.is_open = true;
+            self.hold = self.hold_samples;
+        }
+        self.apply(self.is_open, x)
+    }
+
     #[inline]
     fn sidechain(&mut self, x: Sample) -> Sample {
         let mut s = x;
@@ -285,6 +323,30 @@ mod tests {
     use super::*;
     use crate::types::SAMPLE_RATE;
     use std::f32::consts::TAU;
+
+    fn open_after(vad: f32, amplitude: f32) -> bool {
+        let mut g = Gate::new(SAMPLE_RATE, -45.0, -60.0, 2.0, 40.0, 120.0, 0.0);
+        for i in 0..4800 {
+            g.process_voice(amplitude * (TAU * 200.0 * i as f32 / SAMPLE_RATE as f32).sin(), vad);
+        }
+        g.is_open()
+    }
+
+    #[test]
+    fn a_sure_voice_detection_opens_the_gate_at_any_level() {
+        assert!(open_after(0.9, 0.0005));
+    }
+
+    #[test]
+    fn a_weak_voice_detection_opens_the_gate_only_with_level() {
+        assert!(open_after(0.2, 0.1));
+        assert!(!open_after(0.2, 0.0005));
+    }
+
+    #[test]
+    fn level_with_no_voice_in_it_does_not_open_the_gate() {
+        assert!(!open_after(0.02, 0.5));
+    }
 
     #[test]
     fn absurd_lookahead_from_a_preset_is_clamped() {

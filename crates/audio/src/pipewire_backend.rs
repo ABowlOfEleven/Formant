@@ -48,7 +48,7 @@ const SAMPLE_BYTES: usize = std::mem::size_of::<f32>();
 /// server can give a larger one; this only says we want low latency. Each
 /// stream adds one buffer of delay, and a person who hears their own voice
 /// late starts to stumble over words, so it is kept short.
-const LATENCY_FRAMES: u32 = 256;
+const LATENCY_FRAMES: u32 = 240;
 
 /// Frames to write when PipeWire does not say how many it wants.
 const FALLBACK_FRAMES: usize = 1024;

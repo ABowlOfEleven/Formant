@@ -127,10 +127,17 @@ struct Room {
 
 impl Room {
     fn new(sample_rate: u32) -> Self {
+        Self::with_spread(sample_rate, 0)
+    }
+    /// A room with every delay `spread` samples longer (at 44.1 kHz). Two
+    /// rooms with a different spread give a left and a right tail that do not
+    /// match, which is what makes the reverb wide.
+    fn with_spread(sample_rate: u32, spread: usize) -> Self {
         let scale = sample_rate as f32 / 44_100.0;
+        let len = |t: usize| ((t + spread) as f32 * scale) as usize;
         Self {
-            combs: COMB_TUNINGS.iter().map(|&t| Comb::new((t as f32 * scale) as usize)).collect(),
-            allpasses: ALLPASS_TUNINGS.iter().map(|&t| FvAllpass::new((t as f32 * scale) as usize)).collect(),
+            combs: COMB_TUNINGS.iter().map(|&t| Comb::new(len(t))).collect(),
+            allpasses: ALLPASS_TUNINGS.iter().map(|&t| FvAllpass::new(len(t))).collect(),
         }
     }
     /// Silence the tail (used when switching to this algorithm).
@@ -186,6 +193,17 @@ const TAPS: [(usize, usize, f32); 7] = [
     (3, 1990, -1.0),
     (4, 187, -1.0),
     (5, 1066, -1.0),
+];
+/// Output taps for the right channel, from the same paper. They mirror the
+/// left set: mostly the left half of the tank.
+const TAPS_RIGHT: [(usize, usize, f32); 7] = [
+    (3, 353, 1.0),
+    (3, 3627, 1.0),
+    (4, 1228, -1.0),
+    (5, 2673, 1.0),
+    (0, 2111, -1.0),
+    (1, 335, -1.0),
+    (2, 121, -1.0),
 ];
 /// Peak modulation excursion of the tank allpasses, in design-rate samples.
 const MOD_EXCURSION: f32 = 16.0;
@@ -266,6 +284,8 @@ struct Plate {
     scale: f32,
     /// `TAPS` offsets scaled to the sample rate, computed once.
     tap_offsets: [usize; 7],
+    /// The same for `TAPS_RIGHT`.
+    tap_offsets_right: [usize; 7],
 }
 
 impl Plate {
@@ -289,6 +309,7 @@ impl Plate {
             phase_inc: MOD_HZ / sample_rate as f32,
             scale,
             tap_offsets: std::array::from_fn(|i| (TAPS[i].1 as f32 * scale).round() as usize),
+            tap_offsets_right: std::array::from_fn(|i| (TAPS_RIGHT[i].1 as f32 * scale).round() as usize),
         }
     }
 
@@ -326,8 +347,33 @@ impl Plate {
         self.excursion = MOD_EXCURSION * self.scale * modulation.clamp(0.0, 1.0);
     }
 
+    /// Mono output from the left tap set.
     #[inline]
     fn process(&mut self, x: f32) -> f32 {
+        self.advance(x);
+        self.output(&TAPS, &self.tap_offsets)
+    }
+
+    /// Left and right outputs. The two tap sets read different places in the
+    /// tank, so the tails do not match and the reverb is wide.
+    #[inline]
+    fn process_stereo(&mut self, x: f32) -> (f32, f32) {
+        self.advance(x);
+        (self.output(&TAPS, &self.tap_offsets), self.output(&TAPS_RIGHT, &self.tap_offsets_right))
+    }
+
+    #[inline]
+    fn output(&self, taps: &[(usize, usize, f32); 7], offsets: &[usize; 7]) -> f32 {
+        let mut y = 0.0;
+        for (&(line, _, sign), &d) in taps.iter().zip(offsets) {
+            y += sign * self.tap(line, d);
+        }
+        y * 0.6
+    }
+
+    /// Move the tank forward by one input sample.
+    #[inline]
+    fn advance(&mut self, x: f32) {
         // Input bandwidth limit, then four diffusers.
         self.bw_state += self.bandwidth * (x - self.bw_state);
         let mut v = self.bw_state;
@@ -350,13 +396,6 @@ impl Plate {
             let b = self.ap2[side].process(self.damp_state[side] * self.decay, dd2, 0.0);
             self.delay2[side].write(b);
         }
-
-        // Mono output from the left tap set.
-        let mut y = 0.0;
-        for (&(line, _, sign), &d) in TAPS.iter().zip(&self.tap_offsets) {
-            y += sign * self.tap(line, d);
-        }
-        y * 0.6
     }
 }
 
@@ -437,6 +476,189 @@ impl Reverb {
         }
         let mix = self.mix.next();
         x * (1.0 - mix) + wet * mix
+    }
+}
+
+// ----------------------------------------------------------- stereo reverb
+
+/// Freeverb's spread between the left and right room, in samples at 44.1 kHz.
+const ROOM_SPREAD: usize = 23;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StereoReverbSettings {
+    pub base: ReverbSettings,
+    /// 0 to 1: how far apart the left and right tails are. 0 is a mono tail.
+    pub width: f32,
+}
+
+impl Default for StereoReverbSettings {
+    fn default() -> Self {
+        Self { base: ReverbSettings::default(), width: 1.0 }
+    }
+}
+
+/// The same two algorithms as [`Reverb`], with a tail that is different on
+/// the left and on the right. The dry signal keeps its own left and right.
+#[derive(Debug, Clone)]
+pub struct StereoReverb {
+    sample_rate: u32,
+    kind: ReverbKind,
+    rooms: [Room; 2],
+    plate: Plate,
+    predelay: Line,
+    predelay_samples: usize,
+    lowcut: [Option<Svf>; 2],
+    highcut: [Option<Svf>; 2],
+    mix: Smoothed,
+    width: Smoothed,
+}
+
+impl StereoReverb {
+    pub fn new(sample_rate: u32, settings: StereoReverbSettings) -> Self {
+        let mut r = Self {
+            sample_rate,
+            kind: settings.base.kind,
+            rooms: [Room::new(sample_rate), Room::with_spread(sample_rate, ROOM_SPREAD)],
+            plate: Plate::new(sample_rate),
+            predelay: Line::new((MAX_PREDELAY_MS * 0.001 * sample_rate as f32) as usize + 2),
+            predelay_samples: 0,
+            lowcut: [None, None],
+            highcut: [None, None],
+            mix: Smoothed::new(settings.base.mix, sample_rate, GLIDE_MS),
+            width: Smoothed::new(settings.width, sample_rate, GLIDE_MS),
+        };
+        r.configure(settings);
+        r
+    }
+
+    pub fn configure(&mut self, settings: StereoReverbSettings) {
+        let s = settings.base;
+        if s.kind != self.kind {
+            match s.kind {
+                ReverbKind::Room => self.rooms.iter_mut().for_each(Room::reset),
+                ReverbKind::Plate => self.plate.reset(),
+            }
+        }
+        self.kind = s.kind;
+        for room in &mut self.rooms {
+            room.configure(s.room_size, s.damping);
+        }
+        self.plate.configure(s.room_size, s.damping, s.modulation);
+        self.predelay_samples = (s.predelay_ms.clamp(0.0, MAX_PREDELAY_MS) * 0.001 * self.sample_rate as f32) as usize;
+        self.mix.set(s.mix.clamp(0.0, 1.0));
+        self.width.set(settings.width.clamp(0.0, 1.0));
+        let sr = self.sample_rate;
+        let set = |slot: &mut Option<Svf>, on: bool, shape: SvfShape, hz: f32| {
+            if on {
+                match slot {
+                    Some(f) => f.set(shape, sr, hz, crate::dsp::svf::BUTTERWORTH_Q, 0.0),
+                    None => *slot = Some(Svf::new(shape, sr, hz, crate::dsp::svf::BUTTERWORTH_Q, 0.0)),
+                }
+            } else {
+                *slot = None;
+            }
+        };
+        for side in 0..2 {
+            set(&mut self.lowcut[side], s.lowcut_hz > 0.0, SvfShape::HighPass, s.lowcut_hz);
+            set(&mut self.highcut[side], s.highcut_hz < 19_500.0, SvfShape::LowPass, s.highcut_hz);
+        }
+    }
+
+    /// One frame in, one frame out.
+    #[inline]
+    pub fn process(&mut self, left: Sample, right: Sample) -> (Sample, Sample) {
+        // The tail comes from the middle of the input. A voice is in the
+        // middle, and a tail from each side alone would double the cost.
+        let x = 0.5 * (left + right);
+        self.predelay.write(x);
+        let input = if self.predelay_samples == 0 { x } else { self.predelay.tap(self.predelay_samples + 1) };
+        let mut wet = match self.kind {
+            ReverbKind::Room => (self.rooms[0].process(input), self.rooms[1].process(input)),
+            ReverbKind::Plate => self.plate.process_stereo(input),
+        };
+        if let Some(f) = &mut self.lowcut[0] {
+            wet.0 = f.process(wet.0);
+        }
+        if let Some(f) = &mut self.lowcut[1] {
+            wet.1 = f.process(wet.1);
+        }
+        if let Some(f) = &mut self.highcut[0] {
+            wet.0 = f.process(wet.0);
+        }
+        if let Some(f) = &mut self.highcut[1] {
+            wet.1 = f.process(wet.1);
+        }
+        // Width scales the difference between the sides.
+        let width = self.width.next();
+        let mid = 0.5 * (wet.0 + wet.1);
+        let side = 0.5 * (wet.0 - wet.1) * width;
+        let mix = self.mix.next();
+        (left * (1.0 - mix) + (mid + side) * mix, right * (1.0 - mix) + (mid - side) * mix)
+    }
+}
+
+#[cfg(test)]
+mod stereo_tests {
+    use super::*;
+
+    fn wet(kind: ReverbKind, width: f32) -> StereoReverb {
+        let base = ReverbSettings { kind, mix: 1.0, predelay_ms: 0.0, lowcut_hz: 0.0, highcut_hz: 20_000.0, ..Default::default() };
+        StereoReverb::new(48_000, StereoReverbSettings { base, width })
+    }
+
+    /// Correlation of left and right over the tail of an impulse.
+    fn correlation(r: &mut StereoReverb) -> f64 {
+        let (mut ll, mut rr, mut lr) = (0.0f64, 0.0f64, 0.0f64);
+        for i in 0..48_000 {
+            let x = if i == 0 { 1.0 } else { 0.0 };
+            let (l, rt) = r.process(x, x);
+            assert!(l.is_finite() && rt.is_finite());
+            ll += (l * l) as f64;
+            rr += (rt * rt) as f64;
+            lr += (l * rt) as f64;
+        }
+        assert!(ll > 0.0 && rr > 0.0, "no tail");
+        lr / (ll * rr).sqrt()
+    }
+
+    #[test]
+    fn full_width_gives_different_left_and_right_tails() {
+        for kind in ReverbKind::ALL {
+            let c = correlation(&mut wet(kind, 1.0));
+            assert!(c.abs() < 0.6, "{kind:?}: left and right are too alike ({c:.2})");
+        }
+    }
+
+    #[test]
+    fn zero_width_gives_a_mono_tail() {
+        for kind in ReverbKind::ALL {
+            let c = correlation(&mut wet(kind, 0.0));
+            assert!(c > 0.999, "{kind:?}: tail is not mono ({c:.4})");
+        }
+    }
+
+    #[test]
+    fn sides_have_about_the_same_level() {
+        for kind in ReverbKind::ALL {
+            let mut r = wet(kind, 1.0);
+            let (mut ll, mut rr) = (0.0f64, 0.0f64);
+            for i in 0..96_000 {
+                let x = if i % 4800 == 0 { 1.0 } else { 0.0 };
+                let (l, rt) = r.process(x, x);
+                ll += (l * l) as f64;
+                rr += (rt * rt) as f64;
+            }
+            let db = 10.0 * (ll / rr).log10();
+            assert!(db.abs() < 2.0, "{kind:?}: sides differ by {db:.1} dB");
+        }
+    }
+
+    #[test]
+    fn dry_signal_keeps_its_sides() {
+        let base = ReverbSettings { mix: 0.0, ..Default::default() };
+        let mut r = StereoReverb::new(48_000, StereoReverbSettings { base, width: 1.0 });
+        let (l, rt) = r.process(0.5, -0.25);
+        assert!((l - 0.5).abs() < 1e-6 && (rt + 0.25).abs() < 1e-6);
     }
 }
 

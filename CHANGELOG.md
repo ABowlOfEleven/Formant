@@ -15,8 +15,27 @@ Changelog. The project uses semantic versioning.
   Older presets load as before. A state above 4 MB for one plugin is not
   saved.
 
+- Two stereo effects: Stereo Reverb and Stereo Chorus. Each one makes a
+  different left and right from your voice, so the sound is wide in
+  headphones and in apps that take a stereo microphone. Add them in the node
+  editor, near the end of the chain. An effect that comes after a stereo
+  effect runs one time for each side. A VST3 plugin stays mono.
+- A headphone switch and level on the Mixer. They change only what you hear
+  of your own voice. Other apps get your voice in both cases.
+
 ### Changed
 
+- The default chain adds about half the delay. Noise reduction now costs
+  10 ms and not 20 ms when the audio device works in 10 ms blocks, which is
+  the usual case on Windows. The gate looks ahead 5 ms and not 12 ms. On
+  Windows the chain went from 32 ms to 15 ms. The delay figure on the Mixer
+  shows the value for your device. A preset that you saved before keeps its
+  own gate lookahead; set it to 5 ms in the gate controls to get the shorter
+  delay.
+- The gate cuts fewer word starts. When the voice detection is not sure yet,
+  the gate also opens if the level is above the threshold. On the test
+  recordings, 5 of 21 word starts lost more than 1 dB before. Now 3 do, with
+  less than half the lookahead.
 - You hear your own voice sooner. Formant now holds much less audio between
   the microphone and your headphones. On the test machine the delay from
   microphone to headphones went from 79 ms to about 60 ms on Windows, and
@@ -24,9 +43,8 @@ Changelog. The project uses semantic versioning.
   cannot keep up, Formant holds a little more by itself. To get the old, long
   buffers on Windows, set the environment variable `FORMANT_AUDIO_SAFE`.
 - The audio engine output is now stereo, and the headphones and the virtual
-  microphone each get their own signal. The effect chain is still mono, so the
-  sound does not change yet. This is the base for stereo effects, the
-  soundboard and the test recording.
+  microphone each get their own signal. A chain with no stereo effect sounds
+  the same as before.
 - On a surround device, Formant now plays on the front left and right speakers
   only. Before, it played the voice on every speaker.
 - The delay shown for the noise reduction node is now 20 ms, which is the real

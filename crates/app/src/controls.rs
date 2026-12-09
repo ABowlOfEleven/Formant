@@ -277,6 +277,36 @@ fn controls_for(params: &mut NodeParams, all: bool) -> Option<Vec<Ctl<'_>>> {
                 knob(mix, "mix", (0.0, 1.0), "", 2, "Blend of dry and chorused sound."),
             ]
         }
+        P::StereoReverb { room_size, damping, mix, kind, predelay_ms, lowcut_hz, highcut_hz, modulation, width } => vec![
+            choice("type", kind, &ReverbKind::ALL, ReverbKind::label, "Room is a natural space. Plate is the classic bright, dense studio vocal reverb."),
+            knob(room_size, "size", (0.0, 1.0), "", 2, "How long the tail lasts."),
+            knob(damping, "damping", (0.0, 1.0), "", 2, "How quickly the highs fade in the tail. More sounds darker and more natural."),
+            knob(width, "width", (0.0, 1.0), "", 2, "How far the tail spreads to the left and right. 0 is a tail in the middle only."),
+            knob(predelay_ms, "pre-delay", (0.0, 200.0), "ms", 0, "Gap before the reverb starts. 20 to 40 ms keeps the words clear in front of the tail."),
+            knob(modulation, "mod", (0.0, 1.0), "", 2, "Plate only: gentle movement in the tail that breaks up metallic ringing."),
+            knob(lowcut_hz, "low cut", (0.0, 1000.0), "Hz", 0, "Remove low end from the reverb so it doesn't muddy the voice. 0 is off."),
+            log_knob(highcut_hz, "high cut", (1000.0, 20000.0), "Hz", 0, "Darken the reverb. Fully up is open."),
+            knob(mix, "mix", (0.0, 1.0), "", 2, "Blend of dry and reverberant sound."),
+        ],
+        P::StereoChorus { depth_ms, rate_hz, mix, base_ms, voices, feedback, highcut_hz, spread } => {
+            let selected = (*voices).clamp(1, 3) as usize - 1;
+            vec![
+                Ctl::Choice {
+                    label: "voices",
+                    options: vec!["1", "2", "3"],
+                    selected,
+                    set: Box::new(move |i| *voices = i as u32 + 1),
+                    help: "How many wobbling copies are layered on each side. More is thicker and smoother.",
+                },
+                knob(depth_ms, "depth", (0.0, 15.0), "ms", 1, "How far the copies wobble. More is lusher, then seasick."),
+                log_knob(rate_hz, "rate", (0.05, 8.0), "Hz", 2, "Speed of the wobble."),
+                knob(spread, "spread", (0.0, 1.0), "", 2, "How far out of step the left and right copies move. 0 is the same on both sides; more is wider."),
+                knob(base_ms, "delay", (1.0, 30.0), "ms", 1, "Center delay of the copies. Short is a flanger-like sweep; longer is a doubled voice."),
+                bi_knob(feedback, "feedback", (-0.7, 0.7), "", 2, "Feed the copies back in. Toward either end it becomes a flanger."),
+                log_knob(highcut_hz, "high cut", (2000.0, 20000.0), "Hz", 0, "Darken the copies, like a classic analog chorus. Fully up is open."),
+                knob(mix, "mix", (0.0, 1.0), "", 2, "Blend of dry and chorused sound."),
+            ]
+        }
         P::Limiter { ceiling_db, lookahead_ms, release_ms, drive_db, auto_release, true_peak } => vec![
             knob(drive_db, "drive", (0.0, 24.0), "dB", 1, "Push the level into the limiter. The output gets louder while the ceiling still holds."),
             knob(ceiling_db, "ceiling", (-24.0, 0.0), "dB", 1, "Nothing leaves louder than this."),
@@ -324,7 +354,7 @@ fn primary_label(params: &NodeParams) -> Option<&'static str> {
         P::Saturator { .. } => "drive",
         P::Pitch { .. } | P::PitchShift { .. } => "pitch",
         P::Autotune { .. } => "amount",
-        P::Reverb { .. } | P::Delay { .. } | P::Chorus { .. } => "mix",
+        P::Reverb { .. } | P::Delay { .. } | P::Chorus { .. } | P::StereoReverb { .. } | P::StereoChorus { .. } => "mix",
         P::Limiter { .. } => "ceiling",
         P::Gain { .. } | P::Makeup { .. } => "gain",
         P::Mix { .. } => "output",

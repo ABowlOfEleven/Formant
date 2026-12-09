@@ -75,7 +75,8 @@ your voice keeps its air.
 
 **Pitch and space.** There is a pitch and formant shifter, an autotune node with
 key, scale and a Humanize control, and Warp, the original lo-fi shifter. A
-reverb, a delay and a chorus add space. Add these nodes in the node editor.
+reverb, a delay and a chorus add space. A stereo reverb and a stereo chorus make
+the sound wide. Add these nodes in the node editor.
 
 **The node editor.** Pan, zoom, and connect the nodes as you want. A Mix node
 sums its inputs, and any output can feed more than one node. You can build
