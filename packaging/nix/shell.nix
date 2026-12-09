@@ -27,6 +27,7 @@ pkgs.mkShell {
     # pipewire-sys and libspa-sys make their bindings with bindgen.
     rustPlatform.bindgenHook
   ];
-  buildInputs = [ pkgs.pipewire ] ++ runtimeLibs;
+  # alsa-lib: MIDI input (the midir crate).
+  buildInputs = [ pkgs.pipewire pkgs.alsa-lib ] ++ runtimeLibs;
   LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
 }

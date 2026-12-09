@@ -65,6 +65,8 @@ pub struct Config {
     pub devices: DeviceConfig,
     pub bindings: Bindings,
     pub monitor: MonitorConfig,
+    /// MIDI keys, pads and knobs that run a command.
+    pub midi: Vec<crate::command::MidiBinding>,
     /// One-time UI hints already shown to the user (e.g. the welcome panel).
     pub seen_welcome: bool,
     pub seen_tray_hint: bool,

@@ -62,6 +62,8 @@ pub struct Controls {
     ptt_held: AtomicBool,
     toggle_open: AtomicBool,
     global_bypass: AtomicBool,
+    /// Nothing leaves Formant: silence for other apps and for the headphones.
+    muted: AtomicBool,
     /// The user's own headphones get the signal.
     monitor_on: AtomicBool,
     /// Headphone level as a linear gain, stored as the bits of an `f32`.
@@ -75,9 +77,24 @@ impl Controls {
             ptt_held: AtomicBool::new(false),
             toggle_open: AtomicBool::new(true), // toggle starts unmuted
             global_bypass: AtomicBool::new(false),
+            muted: AtomicBool::new(false),
             monitor_on: AtomicBool::new(true),
             monitor_gain: AtomicU32::new(1.0f32.to_bits()),
         })
+    }
+
+    /// Silence the output, in every microphone mode and also with the
+    /// bypass on.
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+    }
+
+    pub fn set_global_bypass(&self, on: bool) {
+        self.global_bypass.store(on, Ordering::Relaxed);
     }
 
     /// Turn the signal to the user's own headphones on or off. Other apps

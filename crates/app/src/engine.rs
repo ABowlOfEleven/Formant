@@ -74,6 +74,8 @@ impl Engine {
         // Headphone gain at the end of the last block. The gain moves to its
         // new value across one block, so a change does not click.
         let mut monitor_gain = controls.monitor_gain();
+        // 1 when live, 0 when muted. It moves across one block.
+        let mut live_gain = if controls.muted() { 0.0 } else { 1.0 };
         let voice_test = VoiceTest::new();
         let mut tape = VoiceTestTape::new(Arc::clone(&voice_test));
         backend.start(Box::new(move |block: AudioBlock<'_>| {
@@ -109,6 +111,16 @@ impl Engine {
             } else {
                 processor.gate_override = cb_controls.gate_override();
                 processor.process_stereo(input, &mut left, &mut right);
+            }
+            let live_target = if cb_controls.muted() { 0.0 } else { 1.0 };
+            if live_gain != live_target || live_target == 0.0 {
+                let step = (live_target - live_gain) / n.max(1) as f32;
+                for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                    live_gain += step;
+                    *l *= live_gain;
+                    *r *= live_gain;
+                }
+                live_gain = live_target;
             }
             voice.clear();
             voice.extend(left.iter().zip(right.iter()).map(|(l, r)| 0.5 * (l + r)));

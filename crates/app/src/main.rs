@@ -8,6 +8,7 @@ mod engine;
 mod hw;
 mod logging;
 mod platform;
+mod remote;
 mod spectrum;
 mod theme;
 mod tray;
@@ -34,6 +35,11 @@ fn main() -> anyhow::Result<()> {
         // A returned error would otherwise exit with no window and no message.
         // Log it and, for the GUI, show the user why instead of vanishing.
         logging::line(&format!("fatal: {e:?}"));
+        // A remote-control call comes from a script or a button: no window.
+        if parse_do().is_some() {
+            eprintln!("formant: {e}");
+            std::process::exit(1);
+        }
         if parse_seconds().is_none() && parse_flag("--vst").is_none() {
             platform::notify(
                 "Formant could not start",
@@ -44,7 +50,16 @@ fn main() -> anyhow::Result<()> {
     result
 }
 
+/// The words after `formant do`, if this is a remote-control call.
+fn parse_do() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    (args.next()? == "do").then(|| args.collect::<Vec<_>>().join(" "))
+}
+
 fn run() -> anyhow::Result<()> {
+    if let Some(command) = parse_do() {
+        return remote::send(&command);
+    }
     if let Some(name) = parse_flag("--vst") {
         return run_vst_test(&name, parse_seconds().unwrap_or(4));
     }

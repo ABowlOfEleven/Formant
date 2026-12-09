@@ -20,6 +20,15 @@ Changelog. The project uses semantic versioning.
   headphones and in apps that take a stereo microphone. Add them in the node
   editor, near the end of the chain. An effect that comes after a stereo
   effect runs one time for each side. A VST3 plugin stays mono.
+- MIDI control. A key, a pad or a knob can mute the microphone, hold
+  push-to-talk, load a preset, switch the headphones, set the headphone level
+  and run the voice test. In Setup, under Remote control, pick a command,
+  click Learn and press the control. Formant listens on all MIDI inputs.
+- A command line for a Stream Deck or a script: `formant do mute toggle`,
+  `formant do preset Robot`. It sends the command to the Formant that is
+  running. The README lists the commands.
+- A mute switch on the Mixer. It silences the microphone for other apps and
+  for your headphones in every microphone mode.
 - A voice test on the Mixer: Test my voice. Click it, say something, then
   click again. Formant plays the recording in your headphones, so you hear
   what other people hear. Other apps do not get the playback. A recording

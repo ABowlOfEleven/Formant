@@ -37,7 +37,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates curl git build-essential pkg-config \
-            libpipewire-0.3-dev clang libclang-dev
+            libpipewire-0.3-dev libasound2-dev clang libclang-dev
 
       - uses: actions/checkout@v4
 

@@ -8,6 +8,7 @@
   rustPlatform,
   pkg-config,
   pipewire,
+  alsa-lib,
   libGL,
   libxkbcommon,
   wayland,
@@ -61,7 +62,8 @@ rustPlatform.buildRustPackage {
     # pipewire-sys and libspa-sys make their bindings with bindgen.
     rustPlatform.bindgenHook
   ];
-  buildInputs = [ pipewire ] ++ runtimeLibs;
+  # alsa-lib: MIDI input (the midir crate).
+  buildInputs = [ pipewire alsa-lib ] ++ runtimeLibs;
 
   # The app only. The examples are development tools.
   cargoBuildFlags = [ "--package" "formant" ];

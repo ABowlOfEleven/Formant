@@ -18,6 +18,8 @@ ctrlc.workspace = true
 eframe.workspace = true
 rfd = { version = "0.17", default-features = false }
 realfft = "3"
+# MIDI input for the remote control. On Linux it uses ALSA (libasound).
+midir = "0.11"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 tray-icon = "0.26"

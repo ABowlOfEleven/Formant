@@ -91,6 +91,23 @@ your presets.
 toggle, and always-open are also available. All four modes use global hotkeys that
 you can change or clear.
 
+**Remote control.** A MIDI keyboard, pad or knob can mute the microphone, hold
+push-to-talk, load a preset, set the headphone level and more. In Setup, pick a
+command, click Learn and press the control. For a Stream Deck or a script, run
+Formant with the word `do` and a command. It tells the Formant that is running
+what to do, and then it exits:
+
+```
+formant do mute toggle
+formant do preset Robot
+formant do headphones off
+```
+
+The commands are `mute`, `bypass` and `headphones` (each with `on`, `off` or
+`toggle`), `mode` (`vad`, `ptt`, `toggle`, `open` or `next`), `ptt` (`down` or
+`up`), `headphone-level` (a number of decibels), `preset` (a preset name) and
+`test` (`record`, `play`, `stop` or `next`).
+
 **Tray operation.** Close the window and the audio continues. Formant permits one
 instance only. An optional setting starts Formant when you log in. Formant
 reopens with the chain that you left.
@@ -159,7 +176,8 @@ presets too. You can also run `./formant` from the unpacked folder with no
 install.
 
 The archive is built on Debian 12. It needs glibc 2.36 or newer and PipeWire
-0.3.49 or newer. Debian 12, Ubuntu 24.04, Fedora 40, and current Arch and
+0.3.49 or newer. MIDI needs the ALSA library (`libasound2`), which almost all
+desktops have. Debian 12, Ubuntu 24.04, Fedora 40, and current Arch and
 openSUSE Tumbleweed meet this. For the links in Setup and for message boxes,
 install `xdg-utils` and `zenity` if your desktop does not have them.
 
@@ -174,7 +192,7 @@ In a NixOS configuration, add the same `callPackage` expression to
 `environment.systemPackages`.
 
 To build from source on other distributions, use cargo. You need the PipeWire
-development files, `pkg-config` and `clang` (for bindgen).
+and ALSA development files, `pkg-config` and `clang` (for bindgen).
 `packaging/build-linux-tarball.sh` builds the release archive in `dist/`.
 
 ```sh
