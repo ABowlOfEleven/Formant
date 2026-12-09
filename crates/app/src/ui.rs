@@ -1285,7 +1285,10 @@ impl FormantApp {
                         );
                     })
                     .on_hover_text(format!(
-                        "Live spectrum of the processed output (low on the left). Loudness is momentary LUFS;                          many voice-chat and streaming targets sit around -16. Added delay is what your chain                          adds: under about 35 ms is comfortable to monitor live. The audio input and output                          add about {io_ms:.0} ms more on the way to your headphones."
+                        "Live spectrum of the processed output (low on the left). Loudness is momentary LUFS; \
+                         many voice-chat and streaming targets sit around -16. Added delay is what your chain \
+                         adds: under about 35 ms is comfortable to monitor live. The audio input and output \
+                         add about {io_ms:.0} ms more on the way to your headphones."
                     ));
                     ui.add_space(12.0);
 
