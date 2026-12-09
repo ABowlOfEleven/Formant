@@ -823,6 +823,7 @@ impl FormantApp {
                     let side = 214.0;
                     let screen_w = (ui.available_width() - side - 16.0).max(260.0);
                     let delay_ms = self.graph.latency_samples() as f32 / formant_core::SAMPLE_RATE as f32 * 1000.0;
+                    let io_ms = self.engine.stats.io_delay_ms(formant_core::backend::OutputRole::Monitor);
                     let bands = self.spectrum.bands;
                     let description = format!(
                         "Output display. Loudness {}. Added delay {delay_ms:.0} milliseconds.",
@@ -846,14 +847,12 @@ impl FormantApp {
                             Align2::RIGHT_TOP,
                             format!("{delay_ms:.0} ms"),
                             FontId::monospace(17.0),
-                            if delay_ms < 30.0 { theme::GOOD } else { theme::EMBER },
+                            if delay_ms < 35.0 { theme::GOOD } else { theme::EMBER },
                         );
                     })
-                    .on_hover_text(
-                        "Live spectrum of the processed output (low on the left). Loudness is momentary LUFS; \
-                         many voice-chat and streaming targets sit around -16. Added delay is what your chain \
-                         adds: under about 30 ms is comfortable to monitor live.",
-                    );
+                    .on_hover_text(format!(
+                        "Live spectrum of the processed output (low on the left). Loudness is momentary LUFS;                          many voice-chat and streaming targets sit around -16. Added delay is what your chain                          adds: under about 35 ms is comfortable to monitor live. The audio input and output                          add about {io_ms:.0} ms more on the way to your headphones."
+                    ));
                     ui.add_space(12.0);
 
                     ui.vertical(|ui| {

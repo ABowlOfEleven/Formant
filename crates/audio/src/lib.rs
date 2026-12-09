@@ -17,6 +17,8 @@ pub mod com;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod devices;
 #[cfg(any(windows, target_os = "linux"))]
+mod feed;
+#[cfg(any(windows, target_os = "linux"))]
 pub mod hotkeys;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod select;
@@ -42,7 +44,7 @@ pub mod pipewire_devices;
 #[cfg(any(windows, target_os = "linux"))]
 pub use hotkeys::{Action, SharedBindings};
 #[cfg(any(windows, target_os = "linux"))]
-pub use select::{default_device_name, resolve, Routing};
+pub use select::{default_device_name, resolve, role_for, Routing};
 #[cfg(any(windows, target_os = "linux"))]
 pub use stats::Stats;
 

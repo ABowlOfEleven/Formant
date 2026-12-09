@@ -14,8 +14,9 @@ const SCALE: f32 = 32768.0;
 
 /// CPU noise suppression. RNNoise only consumes fixed 480-sample frames, so this
 /// buffers the incoming stream into frames, runs the model, and emits samples
-/// with exactly one frame (~10 ms) of latency - primed with silence so the
-/// output length always matches the input with no underflow.
+/// one frame later - primed with silence so the output length always matches
+/// the input with no underflow. The model itself adds a second frame (its
+/// windows overlap by one), so the total delay is two frames, about 20 ms.
 ///
 /// Bonus: each frame yields a voice-activity probability, which the gate can use
 /// for "VAD by default" muting without a separate detector.
@@ -29,9 +30,10 @@ pub struct Denoise {
 }
 
 impl Denoise {
-    /// One RNNoise frame of delay, which is inherent to the model.
+    /// The delay in samples: one frame to collect the input, and one frame
+    /// inside the model. Measured at 956 samples with speech.
     pub const fn latency() -> usize {
-        FRAME
+        FRAME * 2
     }
 
     pub fn new() -> Self {
@@ -53,7 +55,7 @@ impl Denoise {
         self.vad
     }
 
-    /// Process one sample. Returns a denoised sample delayed by ~10 ms.
+    /// Process one sample. Returns a denoised sample delayed by ~20 ms.
     #[inline]
     pub fn process(&mut self, x: Sample) -> Sample {
         self.in_buf.push_back(x);

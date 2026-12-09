@@ -227,11 +227,17 @@ fn run_headless(secs: u64) -> anyhow::Result<()> {
     println!("running for {secs}s...");
     std::thread::sleep(Duration::from_secs(secs));
 
+    use formant_core::backend::OutputRole;
     println!(
         "stopped. captured {} / rendered {} / underflows {}",
         engine.stats.captured_frames.load(std::sync::atomic::Ordering::Relaxed),
         engine.stats.rendered_frames.load(std::sync::atomic::Ordering::Relaxed),
         engine.stats.underflows.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    println!(
+        "input and output delay: {:.1} ms to the monitor, {:.1} ms to the virtual microphone",
+        engine.stats.io_delay_ms(OutputRole::Monitor),
+        engine.stats.io_delay_ms(OutputRole::Main),
     );
     // engine drops here -> stops backend + hotkeys.
     Ok(())

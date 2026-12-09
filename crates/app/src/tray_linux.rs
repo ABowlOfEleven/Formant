@@ -37,7 +37,7 @@ impl ksni::Tray for FormantTray {
         // The protocol wants ARGB in network byte order; the bundled icon is RGBA.
         let rgba = include_bytes!("../icon.rgba");
         let mut data = Vec::with_capacity(rgba.len());
-        for px in rgba.chunks_exact(4) {
+        for px in rgba.as_chunks::<4>().0 {
             data.extend_from_slice(&[px[3], px[0], px[1], px[2]]);
         }
         vec![ksni::Icon { width: 256, height: 256, data }]

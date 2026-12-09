@@ -2,10 +2,10 @@
 //!
 //! Topology, all inside one PipeWire main loop on one thread:
 //! - One **capture** stream reads the mic as mono, runs the DSP callback once per
-//!   buffer, and pushes the processed mono into one lock-free ring per output.
-//! - One **playback** stream per output drains its ring and writes the sample to
-//!   both channels. An output is either a real sink (the monitor, for the user's
-//!   headphones) or the built-in virtual microphone.
+//!   buffer, and pushes the stereo result into one lock-free ring per output.
+//! - One **playback** stream per output drains its ring. An output is either a
+//!   real sink (the monitor, for the user's headphones), which gets the monitor
+//!   signal, or the built-in virtual microphone, which gets the main signal.
 //!
 //! The virtual microphone is a stream with `media.class = Audio/Source`. PipeWire
 //! shows such a stream to other apps as a recording device, so there is no
@@ -13,9 +13,10 @@
 //!
 //! PipeWire converts sample rate and channel layout at the device edge, so every
 //! stream here asks for 48 kHz float and the DSP never sees another format. The
-//! rings and the drift resampler are the same as in the WASAPI engine: capture
-//! and playback callbacks are not called in a fixed order, and a consumer of the
-//! virtual microphone can start and stop at any time.
+//! rings and the drift resampler are the same as in the WASAPI engine (see
+//! [`crate::feed`]): capture and playback callbacks are not called in a fixed
+//! order, and a consumer of the virtual microphone can start and stop at any
+//! time.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -28,25 +29,26 @@ use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
 use pw::stream::{StreamBox, StreamFlags, StreamListener, StreamState};
-use rtrb::{Consumer, Producer, RingBuffer};
+use rtrb::{Producer, RingBuffer};
 
-use formant_core::backend::{AudioBackend, ProcessFn};
+use formant_core::backend::{AudioBackend, AudioBlock, Frame, OutputRole, ProcessFn};
 use formant_core::types::{Sample, SAMPLE_RATE};
-use formant_core::DriftResampler;
 
+use crate::feed::{OutputFeed, RING_FRAMES};
 use crate::pipewire_devices::{VIRTUAL_MIC_ID, VIRTUAL_MIC_NAME, VIRTUAL_MIC_NODE};
 use crate::stats::Stats;
 
-/// Channels in each playback stream. Mono is written to both, the same as the
-/// WASAPI engine does, so a stereo consumer hears the voice in the centre.
+/// Channels in each playback stream: left and right.
 const OUT_CHANNELS: usize = 2;
 
 /// Bytes in one f32 sample.
 const SAMPLE_BYTES: usize = std::mem::size_of::<f32>();
 
-/// The buffer size we ask PipeWire for, in frames at 48 kHz (10 ms). The server
-/// can give a larger one; this only says we want low latency.
-const LATENCY_FRAMES: u32 = 480;
+/// The buffer size we ask PipeWire for, in frames at 48 kHz (about 5 ms). The
+/// server can give a larger one; this only says we want low latency. Each
+/// stream adds one buffer of delay, and a person who hears their own voice
+/// late starts to stumble over words, so it is kept short.
+const LATENCY_FRAMES: u32 = 256;
 
 /// Frames to write when PipeWire does not say how many it wants.
 const FALLBACK_FRAMES: usize = 1024;
@@ -60,52 +62,18 @@ struct Quit;
 /// State owned by the capture stream's callbacks.
 struct CaptureData {
     process: ProcessFn,
-    producers: Vec<Producer<Sample>>,
+    producers: Vec<(Producer<Frame>, OutputRole)>,
     mono: Vec<Sample>,
-    processed: Vec<Sample>,
+    main: Vec<Frame>,
+    monitor: Vec<Frame>,
     stats: Arc<Stats>,
 }
 
 /// State owned by one playback stream's callbacks.
 struct PlaybackData {
-    consumer: Consumer<Sample>,
-    resampler: DriftResampler,
-    primed: bool,
-    target_fill: usize,
-    /// Above this ring level the stream was not running (nobody recorded from
-    /// the virtual microphone, for example) and the queue holds old audio.
-    high_water: usize,
+    feed: OutputFeed,
+    role: OutputRole,
     stats: Arc<Stats>,
-    debug: StreamDebug,
-}
-
-/// Per-stream counters, printed when the stream closes if the
-/// `FORMANT_AUDIO_DEBUG` environment variable is set. The shared [`Stats`] add
-/// every output together, which does not show which one has a problem.
-struct StreamDebug {
-    label: &'static str,
-    callbacks: u64,
-    frames: u64,
-    underflows: u64,
-    catch_ups: u64,
-    silent_frames: u64,
-}
-
-impl StreamDebug {
-    fn new(label: &'static str) -> Self {
-        Self { label, callbacks: 0, frames: 0, underflows: 0, catch_ups: 0, silent_frames: 0 }
-    }
-}
-
-impl Drop for StreamDebug {
-    fn drop(&mut self) {
-        if std::env::var_os("FORMANT_AUDIO_DEBUG").is_some() {
-            eprintln!(
-                "[formant-audio] {}: {} callbacks, {} frames, {} underflows, {} catch-ups, {} silent frames",
-                self.label, self.callbacks, self.frames, self.underflows, self.catch_ups, self.silent_frames
-            );
-        }
-    }
 }
 
 impl PlaybackData {
@@ -113,59 +81,19 @@ impl PlaybackData {
     /// Returns the number of frames written, which is always all of them.
     fn fill(&mut self, out: &mut [u8]) -> usize {
         let frames = out.len() / (SAMPLE_BYTES * OUT_CHANNELS);
-        self.debug.callbacks += 1;
-        self.debug.frames += frames as u64;
+        // PipeWire plays this buffer in the next cycle: one buffer of delay.
+        self.stats.device_frames[self.role.index()].store(frames as u32, Ordering::Relaxed);
 
-        // A stream that was stopped comes back with a full ring. Drop the old
-        // audio down to the target level, so the delay does not stay at the full
-        // ring length while the resampler slowly works it off.
-        let queued = self.consumer.slots();
-        if queued > self.high_water {
-            self.debug.catch_ups += 1;
-            for _ in 0..queued - self.target_fill {
-                let _ = self.consumer.pop();
-            }
+        if !self.feed.begin(frames) {
+            out.fill(0);
+            return frames;
         }
-
-        // The ring ran dry: capture stalled (a device woke from suspend, or the
-        // graph changed). Wait for it to fill again, the same as at startup.
-        // Without this the stream plays each late sample as it arrives, which
-        // sounds like a stutter and keeps the ring empty.
-        if self.primed && self.consumer.slots() == 0 {
-            self.primed = false;
-            self.stats.underflows.fetch_add(1, Ordering::Relaxed);
-            self.debug.underflows += 1;
+        for frame in out.as_chunks_mut::<{ SAMPLE_BYTES * OUT_CHANNELS }>().0 {
+            let [left, right] = self.feed.next();
+            frame[..SAMPLE_BYTES].copy_from_slice(&left.to_le_bytes());
+            frame[SAMPLE_BYTES..].copy_from_slice(&right.to_le_bytes());
         }
-
-        // Startup: silence until the ring first fills to target, so we do not
-        // underflow before capture has built up its buffer.
-        if !self.primed {
-            if self.consumer.slots() < self.target_fill {
-                out.fill(0);
-                self.debug.silent_frames += frames as u64;
-                return frames;
-            }
-            self.primed = true;
-        }
-
-        self.resampler.update_control(self.consumer.slots());
-        let consumer = &mut self.consumer;
-        let stats = &self.stats;
-        let debug = &mut self.debug;
-        for frame in out.chunks_exact_mut(SAMPLE_BYTES * OUT_CHANNELS) {
-            let sample = self.resampler.next_out(|| match consumer.pop() {
-                Ok(s) => Some(s),
-                Err(_) => {
-                    stats.underflows.fetch_add(1, Ordering::Relaxed);
-                    debug.underflows += 1;
-                    None
-                }
-            });
-            let bytes = sample.to_le_bytes();
-            for channel in frame.chunks_exact_mut(SAMPLE_BYTES) {
-                channel.copy_from_slice(&bytes);
-            }
-        }
+        self.feed.end();
         frames
     }
 }
@@ -247,22 +175,35 @@ fn open_capture<'c>(
             // The stream is mono, so one f32 is one frame.
             data.mono.clear();
             data.mono.extend(
-                bytes
-                    .chunks_exact(SAMPLE_BYTES)
-                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                bytes.as_chunks::<SAMPLE_BYTES>().0.iter().map(|b| f32::from_le_bytes(*b)),
             );
             let frames = data.mono.len();
             if frames == 0 {
                 return;
             }
 
-            data.processed.clear();
-            data.processed.resize(frames, 0.0);
-            (data.process)(&data.mono, &mut data.processed);
+            data.stats.capture_block.store(frames as u32, Ordering::Relaxed);
 
-            for producer in data.producers.iter_mut() {
-                for &sample in data.processed.iter() {
-                    let _ = producer.push(sample); // drop on overflow
+            data.main.clear();
+            data.main.resize(frames, [0.0; 2]);
+            data.monitor.clear();
+            data.monitor.resize(frames, [0.0; 2]);
+            (data.process)(AudioBlock {
+                input: &data.mono,
+                main: &mut data.main,
+                monitor: &mut data.monitor,
+            });
+
+            for (producer, role) in data.producers.iter_mut() {
+                let signal = match role {
+                    OutputRole::Main => &data.main,
+                    OutputRole::Monitor => &data.monitor,
+                };
+                // An output that is not running has a full ring. Drop the
+                // whole block then; the output drops the old audio too when
+                // it comes back.
+                if let Ok(chunk) = producer.write_chunk_uninit(frames) {
+                    chunk.fill_from_iter(signal.iter().copied());
                 }
             }
             data.stats.captured_frames.fetch_add(frames as u64, Ordering::Relaxed);
@@ -367,10 +308,8 @@ struct ThreadArgs {
     capture_id: String,
     render_ids: Vec<String>,
     process: ProcessFn,
-    producers: Vec<Producer<Sample>>,
-    consumers: Vec<Consumer<Sample>>,
-    target_fill: usize,
-    high_water: usize,
+    producers: Vec<(Producer<Frame>, OutputRole)>,
+    feeds: Vec<(OutputFeed, OutputRole)>,
     stats: Arc<Stats>,
     quit: pw::channel::Receiver<Quit>,
     ready: mpsc::Sender<Result<()>>,
@@ -383,9 +322,7 @@ fn run(args: ThreadArgs) {
         render_ids,
         process,
         producers,
-        consumers,
-        target_fill,
-        high_water,
+        feeds,
         stats,
         quit,
         ready,
@@ -436,7 +373,8 @@ fn run(args: ThreadArgs) {
             // Sized for the largest buffer PipeWire normally gives, so the
             // real-time callback does not allocate after the first run.
             mono: Vec::with_capacity(8192),
-            processed: Vec::with_capacity(8192),
+            main: Vec::with_capacity(8192),
+            monitor: Vec::with_capacity(8192),
             stats: Arc::clone(&stats),
         },
     );
@@ -449,18 +387,8 @@ fn run(args: ThreadArgs) {
     };
 
     let mut playbacks = Vec::with_capacity(render_ids.len());
-    for (index, (id, consumer)) in render_ids.iter().zip(consumers).enumerate() {
-        let data = PlaybackData {
-            consumer,
-            // Nominal 1.0: every stream is 48 kHz, so the resampler only has to
-            // absorb the timing difference between the callbacks.
-            resampler: DriftResampler::new(1.0, target_fill),
-            primed: false,
-            target_fill,
-            high_water,
-            stats: Arc::clone(&stats),
-            debug: StreamDebug::new(if id == VIRTUAL_MIC_ID { "virtual microphone" } else { "monitor" }),
-        };
+    for (index, (id, (feed, role))) in render_ids.iter().zip(feeds).enumerate() {
+        let data = PlaybackData { feed, role, stats: Arc::clone(&stats) };
         match open_playback(&core, id, index, data) {
             Ok(parts) => playbacks.push(parts),
             Err(e) => {
@@ -483,8 +411,7 @@ fn run(args: ThreadArgs) {
 /// Linux PipeWire backend: one mic in, fanned out to one or more outputs.
 pub struct PipewireBackend {
     capture_id: String,
-    render_ids: Vec<String>,
-    ring_capacity: usize,
+    outputs: Vec<(String, OutputRole)>,
     running: Arc<AtomicBool>,
     quit: Option<pw::channel::Sender<Quit>>,
     thread: Option<JoinHandle<()>>,
@@ -492,18 +419,14 @@ pub struct PipewireBackend {
 }
 
 impl PipewireBackend {
-    /// Build a backend that captures from `capture_id` and plays to every id in
-    /// `render_ids`. An id is a PipeWire node name, or
+    /// Build a backend that captures from `capture_id` and plays to every
+    /// output in `outputs`. An id is a PipeWire node name, or
     /// [`VIRTUAL_MIC_ID`](crate::devices::VIRTUAL_MIC_ID) for the built-in
-    /// virtual microphone.
-    pub fn new(capture_id: String, render_ids: Vec<String>) -> Self {
+    /// virtual microphone. The role of an output says which signal it gets.
+    pub fn new(capture_id: String, outputs: Vec<(String, OutputRole)>) -> Self {
         Self {
             capture_id,
-            render_ids,
-            // ~200 ms at 48 kHz. Larger than the WASAPI ring because one
-            // PipeWire buffer can be 1024 or 2048 frames, and the ring must
-            // hold more than one of them.
-            ring_capacity: 9600,
+            outputs,
             running: Arc::new(AtomicBool::new(false)),
             quit: None,
             thread: None,
@@ -519,7 +442,7 @@ impl PipewireBackend {
 
 impl AudioBackend for PipewireBackend {
     fn start(&mut self, callback: ProcessFn) -> Result<()> {
-        if self.render_ids.is_empty() {
+        if self.outputs.is_empty() {
             anyhow::bail!("PipewireBackend needs at least one output");
         }
         if self.running.swap(true, Ordering::AcqRel) {
@@ -527,26 +450,23 @@ impl AudioBackend for PipewireBackend {
         }
 
         // One SPSC ring per output: capture is the sole producer into each.
-        let mut producers = Vec::with_capacity(self.render_ids.len());
-        let mut consumers = Vec::with_capacity(self.render_ids.len());
-        for _ in &self.render_ids {
-            let (p, c) = RingBuffer::<Sample>::new(self.ring_capacity);
-            producers.push(p);
-            consumers.push(c);
+        let mut producers = Vec::with_capacity(self.outputs.len());
+        let mut feeds = Vec::with_capacity(self.outputs.len());
+        for (id, role) in &self.outputs {
+            let (p, c) = RingBuffer::<Frame>::new(RING_FRAMES);
+            producers.push((p, *role));
+            let label = if id == VIRTUAL_MIC_ID { "virtual microphone" } else { "monitor" };
+            feeds.push((OutputFeed::new(c, *role, label, Arc::clone(&self.stats)), *role));
         }
 
         let (quit_tx, quit_rx) = pw::channel::channel::<Quit>();
         let (ready_tx, ready_rx) = mpsc::channel();
         let args = ThreadArgs {
             capture_id: self.capture_id.clone(),
-            render_ids: self.render_ids.clone(),
+            render_ids: self.outputs.iter().map(|(id, _)| id.clone()).collect(),
             process: callback,
             producers,
-            consumers,
-            // Steer each ring toward a quarter full, so the resampler has slack
-            // to correct in either direction.
-            target_fill: self.ring_capacity / 4,
-            high_water: self.ring_capacity * 3 / 4,
+            feeds,
             stats: Arc::clone(&self.stats),
             quit: quit_rx,
             ready: ready_tx,

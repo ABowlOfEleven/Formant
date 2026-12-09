@@ -1999,7 +1999,8 @@ mod tests {
         assert!(total > 0, "noise reduction and the gate both cost time");
 
         let ms = total as f32 / SAMPLE_RATE as f32 * 1000.0;
-        assert!(ms < 30.0, "the default chain must stay comfortable to monitor live: {ms} ms");
+        // Noise reduction is 20 ms of this and the gate lookahead is 12 ms.
+        assert!(ms < 35.0, "the default chain must stay comfortable to monitor live: {ms} ms");
 
         // Bypassing a node takes its delay out of the total.
         let denoise = g.nodes.iter().find(|n| n.params.kind() == NodeKind::Denoise).unwrap().id;

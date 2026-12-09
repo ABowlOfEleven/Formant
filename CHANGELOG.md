@@ -15,6 +15,23 @@ Changelog. The project uses semantic versioning.
   Older presets load as before. A state above 4 MB for one plugin is not
   saved.
 
+### Changed
+
+- You hear your own voice sooner. Formant now holds much less audio between
+  the microphone and your headphones. On the test machine the delay from
+  microphone to headphones went from 79 ms to about 60 ms on Windows, and
+  from 72 ms to 47 ms on Linux. If a device
+  cannot keep up, Formant holds a little more by itself. To get the old, long
+  buffers on Windows, set the environment variable `FORMANT_AUDIO_SAFE`.
+- The audio engine output is now stereo, and the headphones and the virtual
+  microphone each get their own signal. The effect chain is still mono, so the
+  sound does not change yet. This is the base for stereo effects, the
+  soundboard and the test recording.
+- On a surround device, Formant now plays on the front left and right speakers
+  only. Before, it played the voice on every speaker.
+- The delay shown for the noise reduction node is now 20 ms, which is the real
+  figure. It was shown as 10 ms. The sound is the same.
+
 ### Fixed
 
 - A preset did not apply its plugin settings when a plugin was already loaded

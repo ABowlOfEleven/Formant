@@ -21,7 +21,7 @@ virtual microphone itself.
 | Virtual I/O | Windows: VB-Audio Cable as the transport. Linux: a PipeWire source that Formant makes | On Windows this needs no driver-signing work. A `Router` and `Sink` abstraction lets us add a bundled native driver later. On Linux, PipeWire lets an application make a source, so no cable is necessary. |
 | Plugin host | VST3                              | It covers the largest number of installed plugins. Formant hosts plugins in Rust through the Steinberg interface definitions. |
 | Backend     | Windows: WASAPI shared, event-driven. Linux: PipeWire streams | WASAPI shared mode is simple and avoids exclusive-mode device conflicts. PipeWire is the audio server of current Linux desktops. On both, a resampler corrects clock drift between capture and render. |
-| Channels    | Mono in, mono out                 | This is correct for a microphone replacement. Stereo would be wasted work. |
+| Channels    | Mono in, stereo out               | A microphone is one channel. The output is stereo so that stereo effects and sounds mixed in after the chain keep their width. The monitor and the virtual microphone each get their own signal, so some audio can go to the headphones only. |
 | Sample rate | 48 kHz internal                   | RNNoise requires it. If the hardware uses a different rate, the audio system converts at the device. |
 | Hotkeys     | Windows: key state from the system. Linux: key state from the kernel input devices | A Wayland session does not let an application see keys while a different window has focus. The kernel devices work in each session type, but the user must be in the `input` group. |
 
@@ -40,7 +40,7 @@ virtual microphone itself.
 UI thread (egui/eframe): meters, preset picker, node editor, per-node toggles
         |  sends graph and parameter edits to the audio thread
 RT audio thread (no allocation, no locks): Capture -> Graph -> { Monitor, Cable }
-        |  WASAPI or PipeWire, mono microphone in, processed out to monitor and virtual microphone
+        |  WASAPI or PipeWire, mono microphone in, stereo out to monitor and virtual microphone
 ```
 
 The audio callback does not allocate, lock, or make blocking calls. The UI thread

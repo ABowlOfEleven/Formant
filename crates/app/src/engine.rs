@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use anyhow::Result;
 use formant_audio::hotkeys::{self, SharedBindings};
 use formant_audio::{Backend, Stats};
-use formant_core::backend::AudioBackend;
+use formant_core::backend::{AudioBackend, AudioBlock};
 use formant_core::{AudioEffect, Config, Controls, Graph, GraphProcessor, Meters, MuteMode, NodeId};
 
 /// Command sent from the UI thread to the audio thread to (un)install the effect
@@ -44,9 +44,8 @@ impl Engine {
         let routing = formant_audio::resolve(&config.devices)?;
         let mic_name = routing.mic.name.clone();
         let output_names = routing.outputs.iter().map(|o| o.name.clone()).collect();
-        let output_ids = routing.outputs.iter().map(|o| o.id.clone()).collect();
 
-        let mut backend = Backend::new(routing.mic.id.clone(), output_ids);
+        let mut backend = Backend::new(routing.mic.id.clone(), routing.backend_outputs());
         let stats = backend.stats();
 
         let controls = Controls::new(MuteMode::Vad);
@@ -63,7 +62,11 @@ impl Engine {
         let cb_dirty = Arc::clone(&graph_dirty);
         let cb_controls = Arc::clone(&controls);
         let cb_meters = Arc::clone(&meters);
-        backend.start(Box::new(move |input: &[f32], output: &mut [f32]| {
+        // The effect chain is mono for now; its result goes to both channels.
+        let mut voice: Vec<f32> = Vec::with_capacity(4096);
+        backend.start(Box::new(move |block: AudioBlock<'_>| {
+            let AudioBlock { input, main, monitor } = block;
+
             // Drain pending VST install/remove handoffs.
             while let Ok(cmd) = effect_rx.try_recv() {
                 match cmd {
@@ -83,19 +86,27 @@ impl Engine {
                 }
             }
 
+            voice.clear();
+            voice.resize(input.len(), 0.0);
             if cb_controls.global_bypass() {
-                output.copy_from_slice(input); // dry passthrough
+                voice.copy_from_slice(input); // dry passthrough
             } else {
                 processor.gate_override = cb_controls.gate_override();
-                processor.process(input, output);
+                processor.process(input, &mut voice);
+            }
+
+            // Other apps and the user's headphones get the same signal.
+            for ((out, mon), &v) in main.iter_mut().zip(monitor.iter_mut()).zip(voice.iter()) {
+                *out = [v, v];
+                *mon = [v, v];
             }
 
             cb_meters.set_in_peak(peak(input));
-            cb_meters.set_out_peak(peak(output));
+            cb_meters.set_out_peak(peak(&voice));
             cb_meters.set_vad(processor.vad());
             cb_meters.set_gain_reduction_db(processor.gain_reduction_db());
-            cb_meters.set_lufs(loudness.process(output));
-            cb_meters.push_scope(output);
+            cb_meters.set_lufs(loudness.process(&voice));
+            cb_meters.push_scope(&voice);
         }))?;
 
         let hotkey_running = Arc::new(AtomicBool::new(true));

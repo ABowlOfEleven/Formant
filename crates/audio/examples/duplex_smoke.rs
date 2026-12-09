@@ -18,7 +18,7 @@ use std::time::Duration;
 use formant_audio::com::ComGuard;
 use formant_audio::devices::{self, Direction};
 use formant_audio::Backend;
-use formant_core::backend::AudioBackend;
+use formant_core::backend::{AudioBackend, AudioBlock, OutputRole};
 
 fn main() -> anyhow::Result<()> {
     let _com = ComGuard::new()?;
@@ -37,11 +37,11 @@ fn main() -> anyhow::Result<()> {
     println!("render:  {}", render.name);
 
     #[allow(unused_mut)]
-    let mut outputs = vec![render.id];
+    let mut outputs = vec![(render.id, OutputRole::Monitor)];
     #[cfg(target_os = "linux")]
     if has("--virtual-mic") {
         println!("output:  {}", devices::VIRTUAL_MIC_NAME);
-        outputs.push(devices::VIRTUAL_MIC_ID.to_string());
+        outputs.push((devices::VIRTUAL_MIC_ID.to_string(), OutputRole::Main));
     }
 
     let mut backend = Backend::new(capture.id, outputs);
@@ -50,19 +50,22 @@ fn main() -> anyhow::Result<()> {
     let tone = has("--tone");
     let passthrough = has("--passthrough");
     let mut phase = 0.0f32;
-    backend.start(Box::new(move |input: &[f32], output: &mut [f32]| {
-        if tone {
-            for sample in output.iter_mut() {
-                *sample = 0.2 * phase.sin();
+    backend.start(Box::new(move |block: AudioBlock<'_>| {
+        let AudioBlock { input, main, monitor } = block;
+        for ((out, mon), &x) in main.iter_mut().zip(monitor.iter_mut()).zip(input) {
+            let sample = if tone {
                 phase += std::f32::consts::TAU * 440.0 / 48_000.0;
                 if phase > std::f32::consts::TAU {
                     phase -= std::f32::consts::TAU;
                 }
-            }
-        } else if passthrough {
-            output.copy_from_slice(input);
-        } else {
-            output.fill(0.0);
+                0.2 * phase.sin()
+            } else if passthrough {
+                x
+            } else {
+                0.0
+            };
+            *out = [sample, sample];
+            *mon = [sample, sample];
         }
     }))?;
 
@@ -74,6 +77,7 @@ fn main() -> anyhow::Result<()> {
     println!("rendered frames: {}", stats.rendered_frames.load(Ordering::Relaxed));
     println!("underflows:      {}", stats.underflows.load(Ordering::Relaxed));
     println!("device lost:     {}", stats.device_lost.load(Ordering::Relaxed));
+    println!("monitor delay:   {:.1} ms (capture + queue + device)", stats.io_delay_ms(OutputRole::Monitor));
 
     Ok(())
 }

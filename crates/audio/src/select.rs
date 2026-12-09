@@ -1,6 +1,7 @@
 //! Resolve a [`DeviceConfig`] of name substrings into concrete endpoint ids.
 
 use anyhow::{Context, Result};
+use formant_core::backend::OutputRole;
 use formant_core::config::DeviceConfig;
 
 use crate::devices::{self, Direction};
@@ -10,6 +11,17 @@ use crate::devices::{self, Direction};
 pub struct Resolved {
     pub id: String,
     pub name: String,
+}
+
+/// What an output device is for, from its name. A recognized virtual cable or
+/// the built-in virtual microphone carries the main signal to other apps.
+/// Every other device is the user's own headphones or speakers.
+pub fn role_for(name: &str) -> OutputRole {
+    if devices::detect_cable(&[name.to_string()]).is_some() {
+        OutputRole::Main
+    } else {
+        OutputRole::Monitor
+    }
 }
 
 /// The fully resolved audio routing: one mic in, one or more render outs.
@@ -63,4 +75,11 @@ pub fn resolve(cfg: &DeviceConfig) -> Result<Routing> {
     }
 
     Ok(Routing { mic, outputs })
+}
+
+impl Routing {
+    /// The outputs in the form a backend takes: device id and role.
+    pub fn backend_outputs(&self) -> Vec<(String, OutputRole)> {
+        self.outputs.iter().map(|o| (o.id.clone(), role_for(&o.name))).collect()
+    }
 }
