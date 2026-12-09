@@ -24,7 +24,8 @@ Changelog. The project uses semantic versioning.
   click a pad to play one. The sound goes to other apps and to your
   headphones, and not through your effect chain. Up to eight sounds play
   together. Each sound has its own level. A sound can be two minutes long.
-  A MIDI pad or `formant do sound NAME` plays a sound too.
+  Each sound can have its own global hotkey, which you set on the Sounds
+  page. A MIDI pad or `formant do sound NAME` plays a sound too.
 - MIDI control. A key, a pad or a knob can mute the microphone, hold
   push-to-talk, load a preset, switch the headphones, set the headphone level
   and run the voice test. In Setup, under Remote control, pick a command,

@@ -40,6 +40,11 @@ fn random_key() -> String {
 pub struct Remote {
     pub commands: Receiver<Command>,
     pub midi: Arc<MidiShared>,
+    /// Global hotkeys that run a command, as (virtual-key code, command).
+    /// The window fills it from the soundboard.
+    pub keys: Arc<Mutex<Vec<(u16, Command)>>>,
+    /// While true the hotkeys run nothing: the window is asking for a key.
+    pub keys_paused: Arc<AtomicBool>,
 }
 
 /// Start the command listener and the MIDI thread.
@@ -49,8 +54,11 @@ pub fn start(bindings: Vec<MidiBinding>) -> Remote {
         crate::logging::line(&format!("remote control: the command listener did not start: {e:#}"));
     }
     let midi = Arc::new(MidiShared { bindings: Mutex::new(bindings), ..Default::default() });
-    spawn_midi(Arc::clone(&midi), tx);
-    Remote { commands, midi }
+    spawn_midi(Arc::clone(&midi), tx.clone());
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let keys_paused = Arc::new(AtomicBool::new(false));
+    spawn_keys(Arc::clone(&keys), Arc::clone(&keys_paused), tx);
+    Remote { commands, midi, keys, keys_paused }
 }
 
 fn listen(tx: Sender<Command>) -> anyhow::Result<()> {
@@ -126,6 +134,51 @@ pub fn send(text: &str) -> anyhow::Result<()> {
         // The port in the file can belong to some other program after a crash.
         "" | "error: wrong key" => bail!("Formant is not running"),
         other => bail!("{}", other.trim_start_matches("error: ")),
+    }
+}
+
+/// The commands to run for one reading of the keyboard. A key runs its
+/// command one time when it goes down. `was_down` holds the keys that were
+/// down at the last reading.
+fn key_presses(bindings: &[(u16, Command)], down: &[bool], was_down: &mut Vec<u16>) -> Vec<Command> {
+    let mut fired = Vec::new();
+    let mut now_down = Vec::new();
+    for ((vk, command), is_down) in bindings.iter().zip(down) {
+        if *is_down {
+            if !was_down.contains(vk) && !now_down.contains(vk) {
+                fired.push(command.clone());
+            }
+            now_down.push(*vk);
+        }
+    }
+    *was_down = now_down;
+    fired
+}
+
+/// Poll the keyboard for the hotkeys in `keys`.
+fn spawn_keys(keys: Arc<Mutex<Vec<(u16, Command)>>>, paused: Arc<AtomicBool>, tx: Sender<Command>) {
+    let spawned = std::thread::Builder::new().name("formant-keys".into()).spawn(move || {
+        let mut was_down = Vec::new();
+        loop {
+            let bindings = keys.lock().map(|k| k.clone()).unwrap_or_default();
+            if bindings.is_empty() {
+                was_down.clear();
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            let codes: Vec<u16> = bindings.iter().map(|(vk, _)| *vk).collect();
+            let down = formant_audio::hotkeys::keys_down(&codes);
+            let fired = key_presses(&bindings, &down, &mut was_down);
+            if !paused.load(Ordering::Relaxed) {
+                for command in fired {
+                    let _ = tx.send(command);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    });
+    if let Err(e) = spawned {
+        crate::logging::line(&format!("remote control: the hotkey thread did not start: {e}"));
     }
 }
 
@@ -251,6 +304,17 @@ mod tests {
         let (reply, command) = exchange("secret fly away");
         assert_eq!(reply, "error: unknown command 'fly'");
         assert_eq!(command, None);
+    }
+
+    #[test]
+    fn a_hotkey_runs_its_command_one_time_for_each_press() {
+        let bindings = vec![(0x74, Command::Sound("Horn".into())), (0x75, Command::StopSounds)];
+        let mut was_down = Vec::new();
+        assert_eq!(key_presses(&bindings, &[true, false], &mut was_down), vec![Command::Sound("Horn".into())]);
+        assert_eq!(key_presses(&bindings, &[true, false], &mut was_down), vec![], "held, not pressed again");
+        assert_eq!(key_presses(&bindings, &[true, true], &mut was_down), vec![Command::StopSounds]);
+        assert_eq!(key_presses(&bindings, &[false, false], &mut was_down), vec![]);
+        assert_eq!(key_presses(&bindings, &[true, false], &mut was_down).len(), 1);
     }
 
     #[test]

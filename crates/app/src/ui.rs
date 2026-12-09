@@ -80,6 +80,8 @@ pub struct FormantApp {
     midi_choice: String,
     /// Decoded soundboard files, by path. An error is kept as its message.
     sound_cache: HashMap<std::path::PathBuf, Result<formant_core::soundboard::SoundData, String>>,
+    /// The sound that waits for a key press to become its hotkey.
+    sound_rebinding: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,6 +113,7 @@ impl FormantApp {
             remote,
             midi_choice: "mute toggle".to_string(),
             sound_cache: HashMap::new(),
+            sound_rebinding: None,
             _com: com,
             engine,
             config,
@@ -149,6 +152,7 @@ impl FormantApp {
         };
         // Scan devices up front so the virtual-cable check is ready on first frame.
         app.refresh_devices();
+        app.sync_sound_hotkeys();
         app
     }
 
@@ -568,6 +572,20 @@ impl FormantApp {
         }
     }
 
+    /// Give the hotkey thread the soundboard's keys.
+    fn sync_sound_hotkeys(&self) {
+        use formant_core::command::Command;
+        let bound = self
+            .config
+            .sounds
+            .iter()
+            .filter_map(|s| Some((s.hotkey?, Command::Sound(s.name.clone()))))
+            .collect();
+        if let Ok(mut keys) = self.remote.keys.lock() {
+            *keys = bound;
+        }
+    }
+
     /// Ask for audio files and add them to the soundboard.
     fn add_sounds(&mut self) {
         let picked = rfd::FileDialog::new().add_filter("Audio", &crate::sounds::EXTENSIONS).pick_files();
@@ -583,7 +601,7 @@ impl FormantApp {
             match crate::sounds::load(&path) {
                 Ok(data) => {
                     self.sound_cache.insert(path.clone(), Ok(data));
-                    self.config.sounds.push(formant_core::config::SoundConfig { name, path, gain_db: 0.0 });
+                    self.config.sounds.push(formant_core::config::SoundConfig { name, path, gain_db: 0.0, hotkey: None });
                     self.status = "sound added".into();
                 }
                 Err(e) => self.status = format!("{} was not added: {e:#}", path.display()),
@@ -637,6 +655,14 @@ impl FormantApp {
             ui.add_space(14.0);
             hw::rack_panel(ui, "EDIT SOUNDS", theme::CYAN, |ui| {
                 let (mut remove, mut changed) = (None, false);
+                if !hotkeys::available() {
+                    ui.label(
+                        RichText::new("Hotkeys are off: Formant cannot read the keyboard. Add your user to the \"input\" group, then log out and in again.")
+                            .color(theme::EMBER)
+                            .small(),
+                    );
+                }
+                let mut rebinding = self.sound_rebinding;
                 for (i, sound) in self.config.sounds.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
                         let name = ui.add(egui::TextEdit::singleline(&mut sound.name).desired_width(170.0));
@@ -645,19 +671,35 @@ impl FormantApp {
                             .add(egui::DragValue::new(&mut sound.gain_db).range(-30.0..=12.0).speed(0.25).fixed_decimals(0).suffix(" dB"))
                             .on_hover_text("Level of this sound.");
                         changed |= level.drag_stopped() || level.lost_focus();
+                        if rebinding == Some(i) {
+                            ui.colored_label(theme::EMBER, "press a key...  (Esc cancels)");
+                        } else {
+                            let key = sound.hotkey.map(hotkeys::key_name).unwrap_or_else(|| "-".into());
+                            hw::readout(ui, &key, 90.0).on_hover_text("The hotkey that plays this sound. It works when Formant is in the background.");
+                            if ui.button("Set key").clicked() {
+                                rebinding = Some(i);
+                            }
+                            if sound.hotkey.is_some() && ui.button("Clear").clicked() {
+                                sound.hotkey = None;
+                                changed = true;
+                            }
+                        }
                         if ui.button("Remove").on_hover_text("Take the sound off the soundboard. The file stays on the disk.").clicked() {
                             remove = Some(i);
                         }
                         ui.label(RichText::new(sound.path.display().to_string()).color(theme::MUTED).small());
                     });
                 }
+                self.sound_rebinding = rebinding;
                 if let Some(i) = remove {
                     let sound = self.config.sounds.remove(i);
                     self.sound_cache.remove(&sound.path);
+                    self.sound_rebinding = None;
                     changed = true;
                 }
                 if changed {
                     self.save_config();
+                    self.sync_sound_hotkeys();
                 }
             });
         });
@@ -1027,6 +1069,24 @@ impl eframe::App for FormantApp {
                 self.quitting = true;
             }
         }
+
+        if let Some(index) = self.sound_rebinding {
+            if let Some(vk) = hotkeys::first_pressed_key() {
+                if vk == 0x1B {
+                    self.status = "hotkey not changed".into();
+                } else if let Some(sound) = self.config.sounds.get_mut(index) {
+                    sound.hotkey = Some(vk);
+                    self.status = format!("'{}' plays with {}", sound.name, hotkeys::key_name(vk));
+                    self.save_config();
+                    self.sync_sound_hotkeys();
+                }
+                self.sound_rebinding = None;
+            }
+        }
+        self.remote.keys_paused.store(
+            self.sound_rebinding.is_some() || self.rebinding.is_some(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
 
         if let Some(action) = self.rebinding {
             if let Some(vk) = hotkeys::first_pressed_key() {

@@ -119,6 +119,12 @@ pub fn first_pressed_key() -> Option<u16> {
     keys::Snapshot::take().first_pressed()
 }
 
+/// Which of `keys` are down at this time, from one reading of the keyboard.
+pub fn keys_down(keys: &[u16]) -> Vec<bool> {
+    let snapshot = keys::Snapshot::take();
+    keys.iter().map(|vk| snapshot.is_down(*vk)).collect()
+}
+
 /// Whether global hotkeys can work on this system right now.
 ///
 /// Always true on Windows. On Linux it is false when Formant cannot read any

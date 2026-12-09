@@ -29,6 +29,15 @@ pub(crate) static NATIVE_WAYLAND: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 fn main() -> anyhow::Result<()> {
+    // A remote-control call comes from a script or a button. It writes
+    // nothing to the log and shows no window.
+    if let Some(command) = parse_do() {
+        if let Err(e) = remote::send(&command) {
+            eprintln!("formant: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     logging::init();
     formant_core::presets::set_load_error_reporter(logging::line);
     let result = run();
@@ -36,11 +45,6 @@ fn main() -> anyhow::Result<()> {
         // A returned error would otherwise exit with no window and no message.
         // Log it and, for the GUI, show the user why instead of vanishing.
         logging::line(&format!("fatal: {e:?}"));
-        // A remote-control call comes from a script or a button: no window.
-        if parse_do().is_some() {
-            eprintln!("formant: {e}");
-            std::process::exit(1);
-        }
         if parse_seconds().is_none() && parse_flag("--vst").is_none() {
             platform::notify(
                 "Formant could not start",
@@ -58,9 +62,6 @@ fn parse_do() -> Option<String> {
 }
 
 fn run() -> anyhow::Result<()> {
-    if let Some(command) = parse_do() {
-        return remote::send(&command);
-    }
     if let Some(name) = parse_flag("--vst") {
         return run_vst_test(&name, parse_seconds().unwrap_or(4));
     }

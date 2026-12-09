@@ -46,6 +46,9 @@ pub struct SoundConfig {
     /// Level of this sound in decibels.
     #[serde(default)]
     pub gain_db: f32,
+    /// A global hotkey that plays the sound, as a virtual-key code.
+    #[serde(default)]
+    pub hotkey: Option<u16>,
 }
 
 /// Hotkey bindings as virtual-key codes. `None` means the action is unbound
