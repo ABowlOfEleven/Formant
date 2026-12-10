@@ -1,6 +1,6 @@
 //! Lookahead brickwall limiter with true-peak detection.
 //!
-//! References (docs/research/effects-references.md, section 2): the
+//! References: the
 //! single-stage lookahead limiter from Zolzer's DAFX (delay line, windowed
 //! maximum, moving-average attack), ITU-R BS.1770 Annex 2 for true-peak
 //! measurement by 4x oversampling, and the dual-time-constant release model.

@@ -1,7 +1,7 @@
 //! Feed-forward vocal compressor with selectable detector, sidechain filter,
 //! auto release, auto make-up and four characters.
 //!
-//! References (see docs/research/effects-references.md, section 1):
+//! References:
 //! Giannoulis, Massberg and Reiss, "Digital Dynamic Range Compressor Design"
 //! (JAES 2012) for the gain computer, soft knee and smoothing; Blackmer's
 //! expired RMS detector patent (US 3,681,618) for RMS detection; Waller's

@@ -1,7 +1,7 @@
 //! Reverb: a Freeverb-style room and a Dattorro plate, with pre-delay,
 //! modulation and wet filters.
 //!
-//! References (docs/research/effects-references.md, section 7): Freeverb by
+//! References: Freeverb by
 //! Jezar at Dreampoint (public domain) for the room; J. Dattorro, "Effect
 //! Design Part 1: Reverberator and Other Filters" (JAES 1997) for the plate
 //! topology. The plate's delay lengths and output taps below are the values

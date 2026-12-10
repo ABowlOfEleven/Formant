@@ -1,6 +1,6 @@
 //! Saturation: soft, hard, tube and tape flavors, anti-aliased.
 //!
-//! References (docs/research/effects-references.md, section 6): first-order
+//! References: first-order
 //! antiderivative anti-aliasing (Parker, Zavalishin and Le Bivic, DAFx-16),
 //! asymmetric waveshaping for even harmonics, and the cheap real-time tape
 //! approximation (pre-emphasis, soft asymmetric saturation, de-emphasis, head

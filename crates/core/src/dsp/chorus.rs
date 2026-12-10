@@ -1,6 +1,6 @@
 //! Chorus: one to three modulated delay voices mixed with the dry signal.
 //!
-//! References (docs/research/effects-references.md, section 8): Dattorro,
+//! References: Dattorro,
 //! "Effect Design Part 2" (JAES 1997) for the modulated delay line and
 //! feedback; cubic Hermite interpolation (clean under modulation); and the
 //! public behavior of BBD choruses (a darker wet path, rate and depth only).

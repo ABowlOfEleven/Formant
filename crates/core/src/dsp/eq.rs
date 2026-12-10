@@ -1,7 +1,7 @@
 //! Four-band vocal EQ: low (shelf or bell), low-mid bell, mid bell, high
 //! (shelf or bell), with optional proportional Q and an output trim.
 //!
-//! References (docs/research/effects-references.md, section 5): the RBJ Audio
+//! References: the RBJ Audio
 //! EQ Cookbook responses, built here on trapezoidal state-variable sections
 //! (Simper, Zavalishin) so every control can glide without clicks; Rane Notes
 //! 101 and 115 for proportional versus constant Q.

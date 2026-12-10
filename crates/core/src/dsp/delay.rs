@@ -1,6 +1,6 @@
 //! Feedback delay with tape character.
 //!
-//! References (docs/research/effects-references.md, section 8): Dattorro,
+//! References: Dattorro,
 //! "Effect Design Part 2" (JAES 1997) on modulated delay lines; Niemitalo's
 //! polynomial interpolators (cubic Hermite, which stays clean under
 //! modulation where allpass interpolation does not); and the public behavior

@@ -148,8 +148,8 @@ sound as before, except that the autotune correction is now more accurate.
 - A new app icon: a machined knob with an LED arc. The icon file now holds
   every size from 16 to 256 px, so it stays sharp in the tray and taskbar.
 - Every built-in effect was reworked from published reference designs and
-  expired patents (see `docs/research/effects-references.md`), and all of
-  them gained controls. Older presets load with their old behavior.
+  expired patents, and all of them gained controls. Older presets load with
+  their old behavior.
   - Compressor: Clean, FET, Opto and Bus characters, a peak or RMS
     detector, a sidechain high-pass, auto release and auto make-up.
   - Gate: an expander mode, a hysteresis control and sidechain filters.

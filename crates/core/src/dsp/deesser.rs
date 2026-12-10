@@ -1,6 +1,6 @@
 //! De-esser: split-band or wideband, absolute or relative detection.
 //!
-//! References (docs/research/effects-references.md, section 4): Zolzer's DAFX
+//! References: Zolzer's DAFX
 //! and Reiss and McPherson for split-band dynamics, and the classic hardware
 //! control set (frequency, threshold, range, wide/split, listen). Detection is
 //! time-domain IIR throughout; the FFT-buffer and zero-crossing approaches that
