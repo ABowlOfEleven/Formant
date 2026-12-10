@@ -214,6 +214,12 @@ install -Dm644 packaging/linux/formant.png ~/.local/share/icons/hicolor/256x256/
 Formant keeps config, presets and its log in `~/.config/formant` (or in
 `$XDG_CONFIG_HOME/formant`).
 
+## User guide
+
+The [user guide](docs/guide/README.md) describes each page of Formant, each
+effect and its controls, the soundboard, remote control, and what to do when
+something does not work.
+
 ## First run
 
 1. Open the **Setup** tab.

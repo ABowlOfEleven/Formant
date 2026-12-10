@@ -5,6 +5,10 @@ Changelog. The project uses semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- A user guide in `docs/guide`.
+
 ## [1.2.0]
 
 ### Added
