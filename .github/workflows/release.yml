@@ -17,6 +17,11 @@ on:
         description: "Existing tag to build, for example v1.2.3"
         required: true
 
+# The jobs only read the repository. The publish job of the release
+# workflow asks for write access by itself.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   TAG: ${{ inputs.tag || github.ref_name }}

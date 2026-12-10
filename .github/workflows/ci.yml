@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# The jobs only read the repository. The publish job of the release
+# workflow asks for write access by itself.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
