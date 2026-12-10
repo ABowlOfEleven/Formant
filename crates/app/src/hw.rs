@@ -462,6 +462,18 @@ pub enum LedRole {
     Option,
 }
 
+/// `text` cut to fit `width` pixels at about `char_width` pixels a character,
+/// with three dots at the cut. The faceplate text is painted, not laid out,
+/// so it does not clip itself.
+pub fn fit_text(text: &str, width: f32, char_width: f32) -> std::borrow::Cow<'_, str> {
+    let room = (width / char_width).floor().max(1.0) as usize;
+    if text.chars().count() <= room {
+        return text.into();
+    }
+    let kept: String = text.chars().take(room.saturating_sub(3)).collect();
+    format!("{}...", kept.trim_end()).into()
+}
+
 /// A raised push button with an LED. `on` lights the LED and shows the button
 /// latched in. Returns the click response.
 pub fn led_button(ui: &mut Ui, label: &str, on: bool, accent: Color32, width: f32) -> Response {
@@ -525,7 +537,8 @@ fn led_button_full(
     }
     led(painter, Pos2::new(cap.left() + 12.0, cap.center().y), 3.2, accent, on);
     let text_col = if on { theme::lerp(SILK, accent, 0.35) } else { SILK };
-    silk_text(painter, Pos2::new(cap.left() + 23.0, cap.center().y), Align2::LEFT_CENTER, label, 12.0, text_col);
+    let label = fit_text(label, width - 29.0, 7.4);
+    silk_text(painter, Pos2::new(cap.left() + 23.0, cap.center().y), Align2::LEFT_CENTER, &label, 12.0, text_col);
     if resp.has_focus() {
         painter.rect_stroke(rect.expand(3.0), CornerRadius::same(6), Stroke::new(2.0, FOCUS), egui::StrokeKind::Outside);
     }
@@ -660,7 +673,8 @@ pub fn readout(ui: &mut Ui, text: &str, width: f32) -> Response {
     let painter = ui.painter();
     painter.rect_filled(rect.expand(1.5), CornerRadius::same(4), black(180));
     painter.rect_filled(rect, CornerRadius::same(3), GLASS);
-    painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::monospace(12.0), READOUT);
+    let shown = fit_text(text, width - 8.0, 7.3);
+    painter.text(rect.center(), Align2::CENTER_CENTER, shown, FontId::monospace(12.0), READOUT);
     let gloss = Rect::from_min_max(rect.min + Vec2::new(1.0, 1.0), Pos2::new(rect.right() - 1.0, rect.center().y));
     painter.add(gradient_rect(gloss, white(10), white(0)));
     resp

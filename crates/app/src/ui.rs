@@ -565,7 +565,7 @@ impl FormantApp {
             Ok(data) => {
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
                 sound.path.hash(&mut hasher);
-                let gain = 10f32.powf(sound.gain_db / 20.0);
+                let gain = 10f32.powf((sound.gain_db + self.config.sounds_level_db) / 20.0);
                 self.engine.play_sound(hasher.finish(), std::sync::Arc::clone(data), gain);
             }
             Err(e) => self.status = format!("'{}' did not play: {e}", sound.name),
@@ -621,6 +621,14 @@ impl FormantApp {
                     if ui.button("Stop all").clicked() {
                         self.engine.stop_sounds();
                     }
+                    ui.add_space(12.0);
+                    ui.label("All sounds");
+                    let level = ui
+                        .add(egui::Slider::new(&mut self.config.sounds_level_db, -30.0..=12.0).fixed_decimals(0).suffix(" dB"))
+                        .on_hover_text("Level of every sound. It applies to a sound when the sound starts.");
+                    if level.drag_stopped() || level.lost_focus() {
+                        let _ = self.config.save();
+                    }
                 });
                 ui.label(
                     RichText::new(
@@ -639,7 +647,7 @@ impl FormantApp {
                     for (i, sound) in self.config.sounds.iter().enumerate() {
                         let broken = matches!(self.sound_cache.get(&sound.path), Some(Err(_)));
                         let color = if broken { theme::MUTED } else { theme::EMBER };
-                        if hw::led_button(ui, &sound.name, false, color, 150.0).clicked() {
+                        if hw::led_button(ui, &sound.name, false, color, 150.0).on_hover_text(&sound.name).clicked() {
                             play = Some(i);
                         }
                     }
@@ -665,11 +673,11 @@ impl FormantApp {
                 let mut rebinding = self.sound_rebinding;
                 for (i, sound) in self.config.sounds.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        let name = ui.add(egui::TextEdit::singleline(&mut sound.name).desired_width(170.0));
+                        let name = ui.add(egui::TextEdit::singleline(&mut sound.name).desired_width(170.0).char_limit(60));
                         changed |= name.lost_focus();
                         let level = ui
-                            .add(egui::DragValue::new(&mut sound.gain_db).range(-30.0..=12.0).speed(0.25).fixed_decimals(0).suffix(" dB"))
-                            .on_hover_text("Level of this sound.");
+                            .add(egui::Slider::new(&mut sound.gain_db, -30.0..=12.0).fixed_decimals(0).suffix(" dB"))
+                            .on_hover_text("Level of this sound. It applies the next time the sound starts.");
                         changed |= level.drag_stopped() || level.lost_focus();
                         if rebinding == Some(i) {
                             ui.colored_label(theme::EMBER, "press a key...  (Esc cancels)");
@@ -687,7 +695,10 @@ impl FormantApp {
                         if ui.button("Remove").on_hover_text("Take the sound off the soundboard. The file stays on the disk.").clicked() {
                             remove = Some(i);
                         }
-                        ui.label(RichText::new(sound.path.display().to_string()).color(theme::MUTED).small());
+                        // The file name only; the full path is in the hover text.
+                        let file = sound.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                        ui.add(egui::Label::new(RichText::new(file).color(theme::MUTED).small()).truncate())
+                            .on_hover_text(sound.path.display().to_string());
                     });
                 }
                 self.sound_rebinding = rebinding;
@@ -811,7 +822,8 @@ impl FormantApp {
         let mut remove = None;
         for (i, binding) in self.config.midi.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.add_sized([190.0, 18.0], egui::Label::new(label_of(&binding.command)));
+                ui.add_sized([190.0, 18.0], egui::Label::new(label_of(&binding.command)).truncate())
+                    .on_hover_text(label_of(&binding.command));
                 hw::readout(ui, &binding.trigger.to_string(), 110.0);
                 if ui.button("Remove").clicked() {
                     remove = Some(i);
@@ -826,7 +838,7 @@ impl FormantApp {
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("midi_command")
                 .width(190.0)
-                .selected_text(label_of(&self.midi_choice))
+                .selected_text(hw::fit_text(&label_of(&self.midi_choice), 160.0, 7.0))
                 .show_ui(ui, |ui| {
                     for text in self.bindable_commands() {
                         let label = label_of(&text);
@@ -860,10 +872,10 @@ impl FormantApp {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "formant".into());
         let example = format!("\"{exe}\" do {}", self.midi_choice);
         ui.horizontal(|ui| {
-            hw::readout(ui, &example, 420.0).on_hover_text(
+            hw::readout(ui, &example, 420.0).on_hover_text(format!("{example}\n\n{}",
                 "The command for the action picked above. Others: mute on, mute off, bypass on, mode vad, \
                  mode ptt, headphones off, headphone-level -6, preset NAME, test record, test play.",
-            );
+            ));
             if ui.button("Copy").clicked() {
                 ui.ctx().copy_text(example.clone());
             }

@@ -84,6 +84,8 @@ pub struct Config {
     pub midi: Vec<crate::command::MidiBinding>,
     /// The soundboard.
     pub sounds: Vec<SoundConfig>,
+    /// Level of all soundboard sounds in decibels.
+    pub sounds_level_db: f32,
     /// One-time UI hints already shown to the user (e.g. the welcome panel).
     pub seen_welcome: bool,
     pub seen_tray_hint: bool,
