@@ -5,6 +5,8 @@ Changelog. The project uses semantic versioning.
 
 ## [Unreleased]
 
+## [1.2.0]
+
 ### Added
 
 - Five voice-changer presets: Robot, Radio, Giant, Helium and Cave. Formant
@@ -14,7 +16,6 @@ Changelog. The project uses semantic versioning.
   such as a loaded file or a drawn curve, come back when you load the preset.
   Older presets load as before. A state above 4 MB for one plugin is not
   saved.
-
 - Two stereo effects: Stereo Reverb and Stereo Chorus. Each one makes a
   different left and right from your voice, so the sound is wide in
   headphones and in apps that take a stereo microphone. Add them in the node
@@ -23,7 +24,8 @@ Changelog. The project uses semantic versioning.
 - A soundboard, on the new Sounds page. Add WAV, MP3, OGG or FLAC files and
   click a pad to play one. The sound goes to other apps and to your
   headphones, and not through your effect chain. Up to eight sounds play
-  together. Each sound has its own level. A sound can be two minutes long.
+  together. Each sound has its own level slider, and one slider sets the
+  level of all sounds. A sound can be two minutes long.
   Each sound can have its own global hotkey, which you set on the Sounds
   page. A MIDI pad or `formant do sound NAME` plays a sound too.
 - MIDI control. A key, a pad or a knob can mute the microphone, hold
@@ -66,8 +68,9 @@ Changelog. The project uses semantic versioning.
   the same as before.
 - On a surround device, Formant now plays on the front left and right speakers
   only. Before, it played the voice on every speaker.
-- The delay shown for the noise reduction node is now 20 ms, which is the real
-  figure. It was shown as 10 ms. The sound is the same.
+- On Linux, Formant now needs the ALSA library (`libasound2`) for MIDI.
+  Almost all desktops have it. A build from source needs the ALSA
+  development files.
 
 ### Fixed
 
@@ -416,6 +419,7 @@ First public release.
 - Two factory presets on first run: Standard Vocal and Parallel Vibe.
 - A per-user script installer, a portable zip, and an MSI installer.
 
+[1.2.0]: https://github.com/ABowlOfEleven/Formant/releases/tag/v1.2.0
 [1.1.0]: https://github.com/ABowlOfEleven/Formant/releases/tag/v1.1.0
 [1.0.0]: https://github.com/ABowlOfEleven/Formant/releases/tag/v1.0.0
 [0.4.0]: https://github.com/ABowlOfEleven/Formant/releases/tag/v0.4.0

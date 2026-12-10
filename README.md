@@ -92,7 +92,12 @@ toggle, and always-open are also available. All four modes use global hotkeys th
 you can change or clear.
 
 **Soundboard.** The Sounds page plays WAV, MP3, OGG and FLAC files into your
-microphone signal and your headphones. Up to eight sounds play together.
+microphone signal and your headphones. Up to eight sounds play together. Each
+sound has its own level and can have its own global hotkey.
+
+**Hear what others hear.** Test my voice on the Mixer records your processed
+voice and plays it back in your headphones. A headphone switch and level change
+only what you hear, and a mute switch silences the microphone in every mode.
 
 **Remote control.** A MIDI keyboard, pad or knob can mute the microphone, hold
 push-to-talk, load a preset, set the headphone level and more. In Setup, pick a
