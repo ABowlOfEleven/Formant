@@ -42,7 +42,7 @@ fn run_block(inst: &mut PluginInstance) {
 /// Parameter values as the controller of a fresh instance reports them after
 /// `state` is restored, and the state that instance then gives.
 fn reload(binary: &std::path::Path, ids: &[u32], state: &PluginState) -> anyhow::Result<(Vec<f64>, PluginState)> {
-    let (mut inst, editor) = PluginInstance::load(binary, 512, 48_000.0, Some(state))?;
+    let (mut inst, editor) = PluginInstance::load(binary, None, 512, 48_000.0, Some(state))?;
     run_block(&mut inst);
     let values = ids.iter().map(|&id| editor.param_value(id)).collect();
     let state = editor.state().ok_or_else(|| anyhow::anyhow!("no state after a reload"))?;
@@ -50,7 +50,7 @@ fn reload(binary: &std::path::Path, ids: &[u32], state: &PluginState) -> anyhow:
 }
 
 fn check(binary: &std::path::Path) -> anyhow::Result<String> {
-    let (mut first, first_editor) = PluginInstance::load(binary, 512, 48_000.0, None)?;
+    let (mut first, first_editor) = PluginInstance::load(binary, None, 512, 48_000.0, None)?;
     let ids: Vec<u32> = first_editor.params().iter().map(|p| p.id).collect();
     let defaults: Vec<f64> = first_editor.params().iter().map(|p| p.default).collect();
     for &id in &ids {

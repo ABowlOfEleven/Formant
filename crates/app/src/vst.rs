@@ -21,8 +21,9 @@ impl VstEffect {
     /// Load a plugin: the processor half (this effect, → audio thread) plus the
     /// editor half (→ kept on the UI thread for parameters and the GUI window).
     /// `state` is the plugin's saved state, restored before it processes.
-    pub fn load(binary: &Path, state: Option<&PluginState>) -> Result<(Self, PluginEditor)> {
-        let (instance, editor) = PluginInstance::load(binary, MAX_BLOCK, SAMPLE_RATE as f64, state)?;
+    /// `class` names the plugin in the file; empty means the first one.
+    pub fn load(binary: &Path, class: &str, state: Option<&PluginState>) -> Result<(Self, PluginEditor)> {
+        let (instance, editor) = PluginInstance::load(binary, Some(class), MAX_BLOCK, SAMPLE_RATE as f64, state)?;
         Ok((Self { instance }, editor))
     }
 }

@@ -503,6 +503,7 @@ impl NodeKind {
             NodeKind::Mix => NodeParams::Mix { gain_db: 0.0 },
             NodeKind::Vst3 => NodeParams::Vst3 {
                 binary: String::new(),
+                class: String::new(),
                 name: "VST3".into(),
                 params: Vec::new(),
                 state: Vst3State::default(),
@@ -773,6 +774,11 @@ pub enum NodeParams {
     /// parameter. Older presets have none and load from `params` alone.
     Vst3 {
         binary: String,
+        /// The class id of the plugin in `binary` (32 hex characters). One
+        /// file can hold many plugins. Empty in older presets, which means
+        /// the first plugin in the file.
+        #[serde(default)]
+        class: String,
         name: String,
         params: Vec<(u32, f64)>,
         #[serde(default)]
@@ -1980,7 +1986,7 @@ mod tests {
         let mut g = Graph { nodes: Vec::new(), connections: Vec::new(), next_id: 1 };
         let inp = g.add_node(NodeParams::Input, [0.0, 0.0]);
         let vst = g.add_node(
-            NodeParams::Vst3 { binary: "x".into(), name: "Test".into(), params: Vec::new(), state: Default::default() },
+            NodeParams::Vst3 { binary: "x".into(), class: String::new(), name: "Test".into(), params: Vec::new(), state: Default::default() },
             [1.0, 0.0],
         );
         let out = g.add_node(NodeParams::Output, [2.0, 0.0]);

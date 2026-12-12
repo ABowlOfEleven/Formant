@@ -52,7 +52,8 @@ The Inspector shows all controls of the selected node, a **solo** switch, and
 
 1. In the Inspector, find **VST3 plugins** and click **Scan**. Formant lists
    the plugins that are installed.
-2. Click **+** next to a plugin to add it as a node.
+2. Click **+** next to a plugin to add it as a node. If the list is long, type
+   a part of the name or the vendor in the filter box.
 3. Connect it like any other node.
 4. Select it and click **Open plugin editor** to open the plugin's own window.
 

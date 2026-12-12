@@ -8,6 +8,17 @@ Changelog. The project uses semantic versioning.
 ### Added
 
 - A user guide in `docs/guide`.
+- A filter box in the VST3 plugin list of the node editor.
+
+### Fixed
+
+- Linux: the editor window of a VST3 plugin stayed empty or black, and its
+  close button did nothing. Formant did not run the timers and the display
+  events that a plugin editor needs on Linux.
+- A VST3 file that holds more than one plugin showed as one plugin, and
+  Formant always loaded the first plugin in the file. LSP Plugins ships all
+  of its plugins in one file. Each plugin now has its own entry in the list,
+  and a node keeps which plugin it is. Older presets load as before.
 
 ## [1.2.0]
 
