@@ -5,6 +5,8 @@ Changelog. The project uses semantic versioning.
 
 ## [Unreleased]
 
+## [1.2.1]
+
 ### Added
 
 - A user guide in `docs/guide`.
@@ -434,6 +436,7 @@ First public release.
 - Two factory presets on first run: Standard Vocal and Parallel Vibe.
 - A per-user script installer, a portable zip, and an MSI installer.
 
+[1.2.1]: https://github.com/ABowlOfEleven/Formant/releases/tag/v1.2.1
 [1.2.0]: https://github.com/ABowlOfEleven/Formant/releases/tag/v1.2.0
 [1.1.0]: https://github.com/ABowlOfEleven/Formant/releases/tag/v1.1.0
 [1.0.0]: https://github.com/ABowlOfEleven/Formant/releases/tag/v1.0.0
