@@ -93,6 +93,7 @@ fn run_vst_test(name: &str, secs: u64) -> anyhow::Result<()> {
     let vst = graph.add_node(
         NodeParams::Vst3 {
             binary: plugin.binary.to_string_lossy().into_owned(),
+            class: plugin.cid_hex.clone(),
             name: plugin.name.clone(),
             params: Vec::new(),
             state: Default::default(),
@@ -103,7 +104,7 @@ fn run_vst_test(name: &str, secs: u64) -> anyhow::Result<()> {
     graph.connect(vst, out);
 
     let engine = Engine::start(&config, graph)?;
-    let (effect, editor) = crate::vst::VstEffect::load(&plugin.binary, None)?;
+    let (effect, editor) = crate::vst::VstEffect::load(&plugin.binary, &plugin.cid_hex, None)?;
     println!("plugin exposes {} parameters", editor.params().len());
     engine.install_effect(vst, Box::new(effect));
     drop(editor); // headless: no GUI

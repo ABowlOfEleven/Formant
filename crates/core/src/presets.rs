@@ -573,6 +573,7 @@ mod tests {
         let id = g.add_node(
             NodeParams::Vst3 {
                 binary: "C:/Plugins/EQ.vst3".into(),
+                class: String::new(),
                 name: "EQ".into(),
                 params: vec![(42, 0.75), (7, 0.1)],
                 state: crate::graph::Vst3State { component: "00ff10".into(), controller: String::new() },

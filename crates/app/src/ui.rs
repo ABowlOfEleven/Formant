@@ -36,6 +36,8 @@ pub struct FormantApp {
     tab: Tab,
     presets: Vec<Preset>,
     new_preset_name: String,
+    /// Text typed in the filter box of the VST3 plugin list.
+    plugin_filter: String,
     rebinding: Option<Action>,
     capture_devices: Vec<String>,
     render_devices: Vec<String>,
@@ -122,6 +124,7 @@ impl FormantApp {
             tab: Tab::Mixer,
             presets: Preset::load_all(),
             new_preset_name: String::new(),
+            plugin_filter: String::new(),
             rebinding: None,
             capture_devices: Vec::new(),
             render_devices: Vec::new(),
@@ -184,16 +187,16 @@ impl FormantApp {
     /// the `Vst3` nodes in the graph. Instantiation (slow) happens here on the UI
     /// thread; the live instance is handed to the audio thread via the engine.
     fn reconcile_vsts(&mut self) {
-        /// A Vst3 node to keep loaded: its id, binary path, stored params and
-        /// saved plugin state.
-        type VstWant = (NodeId, String, Vec<(u32, f64)>, formant_core::graph::Vst3State);
+        /// A Vst3 node to keep loaded: its id, binary path, class id, stored
+        /// params and saved plugin state.
+        type VstWant = (NodeId, String, String, Vec<(u32, f64)>, formant_core::graph::Vst3State);
         let want: Vec<VstWant> = self
             .graph
             .nodes
             .iter()
             .filter_map(|n| match &n.params {
-                NodeParams::Vst3 { binary, params, state, .. } if !binary.is_empty() => {
-                    Some((n.id, binary.clone(), params.clone(), state.clone()))
+                NodeParams::Vst3 { binary, class, params, state, .. } if !binary.is_empty() => {
+                    Some((n.id, binary.clone(), class.clone(), params.clone(), state.clone()))
                 }
                 _ => None,
             })
@@ -213,7 +216,7 @@ impl FormantApp {
             self.editors.remove(&id); // drops the editor -> closes its window
         }
 
-        for (id, binary, stored, saved) in want {
+        for (id, binary, class, stored, saved) in want {
             if self.installed_vsts.contains(&id) {
                 continue;
             }
@@ -229,7 +232,7 @@ impl FormantApp {
                 _ => None,
             }
             .filter(|s| !s.is_empty());
-            match crate::vst::VstEffect::load(Path::new(&binary), state.as_ref()) {
+            match crate::vst::VstEffect::load(Path::new(&binary), &class, state.as_ref()) {
                 Ok((eff, editor)) => {
                     // Display list, seeded with persisted values where present.
                     let params = editor
@@ -1010,6 +1013,11 @@ impl FormantApp {
 impl eframe::App for FormantApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui.ctx().request_repaint(); // live meters
+        // On Linux a plugin editor has no event loop of its own: it draws and
+        // reacts only when the host runs its timers and watches its display
+        // connection. On Windows the app's message loop already does this.
+        #[cfg(unix)]
+        formant_vst3::pump();
         let ctx = ui.ctx().clone();
 
         // Undo/redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z), unless typing in a field.
@@ -1725,24 +1733,39 @@ self.graph = Graph::default_chain();
             if self.plugins.is_empty() {
                 ui.label(RichText::new("press Scan to list installed plugins").color(theme::MUTED).small());
             }
-            let effects: Vec<(String, String)> = self
+            // One file can hold hundreds of plugins, so the list has a filter.
+            if self.plugins.len() > 8 {
+                ui.add(egui::TextEdit::singleline(&mut self.plugin_filter).hint_text("filter by name or vendor").desired_width(f32::INFINITY));
+            }
+            let filter = self.plugin_filter.trim().to_lowercase();
+            let effects: Vec<(String, String, String, String)> = self
                 .plugins
                 .iter()
                 .filter(|p| p.is_effect())
-                .map(|p| (p.name.clone(), p.binary.to_string_lossy().into_owned()))
+                .filter(|p| filter.is_empty() || p.name.to_lowercase().contains(&filter) || p.vendor.to_lowercase().contains(&filter))
+                .map(|p| (p.name.clone(), p.vendor.clone(), p.binary.to_string_lossy().into_owned(), p.cid_hex.clone()))
                 .collect();
-            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                for (name, binary) in effects {
+            if effects.is_empty() && !self.plugins.is_empty() {
+                ui.label(RichText::new("no plugin matches").color(theme::MUTED).small());
+            }
+            egui::ScrollArea::vertical().max_height(200.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (name, vendor, binary, class) in &effects {
                     ui.horizontal(|ui| {
                         if ui.button("+").clicked() {
                             let pos = [-self.pan.x + 250.0, -self.pan.y + 280.0];
                             let id = self.graph.add_node(
-                                NodeParams::Vst3 { binary, name: name.clone(), params: Vec::new(), state: Default::default() },
+                                NodeParams::Vst3 {
+                                    binary: binary.clone(),
+                                    class: class.clone(),
+                                    name: name.clone(),
+                                    params: Vec::new(),
+                                    state: Default::default(),
+                                },
                                 pos,
                             );
                             self.selected = Some(id);
                         }
-                        ui.label(RichText::new(&name).small());
+                        ui.add(egui::Label::new(RichText::new(name).small()).truncate()).on_hover_text(format!("{name}\n{vendor}"));
                     });
                 }
             });

@@ -98,6 +98,8 @@ struct ClassInfo {
     cid: String,
     #[serde(rename = "Category")]
     category: String,
+    #[serde(rename = "Name", default)]
+    name: String,
     #[serde(rename = "Sub Categories", default)]
     sub_categories: Vec<String>,
 }
@@ -265,7 +267,7 @@ pub fn scan() -> Vec<Plugin> {
     out.sort_by_key(|a| a.name.to_lowercase());
     // Two scan roots can reach the same binary (on NixOS the user and system
     // profiles both link into /nix/store), so compare real paths too.
-    out.dedup_by(|a, b| a.binary == b.binary || same_file(&a.binary, &b.binary));
+    out.dedup_by(|a, b| a.cid_hex == b.cid_hex && (a.binary == b.binary || same_file(&a.binary, &b.binary)));
     out
 }
 
@@ -284,65 +286,89 @@ fn scan_dir(dir: &Path, depth: u32, out: &mut Vec<Plugin>) {
         let is_vst3 = path.extension().is_some_and(|x| x == "vst3");
         if path.is_dir() {
             if is_vst3 {
-                if let Some(plugin) = parse_bundle(&path) {
-                    out.push(plugin);
-                }
+                out.extend(parse_bundle(&path));
             } else if depth > 0 {
                 scan_dir(&path, depth - 1, out);
             }
         } else if is_vst3 && cfg!(windows) {
             // Single-file plugin (the older non-bundle form, Windows only).
-            if let Some(plugin) = load_plugin(&path, &path) {
-                out.push(plugin);
-            }
+            out.extend(load_plugins(&path, &path));
         }
     }
 }
 
-/// A bundle: prefer the cheap `moduleinfo.json`, else load the binary.
-fn parse_bundle(bundle: &Path) -> Option<Plugin> {
+/// The plugins of a bundle: prefer the cheap `moduleinfo.json`, else load the
+/// binary. One bundle can hold many plugins (LSP ships all of its plugins in
+/// one), so each audio class is its own entry.
+fn parse_bundle(bundle: &Path) -> Vec<Plugin> {
+    let Some(binary) = find_binary(bundle) else {
+        return Vec::new();
+    };
     let info_path = bundle.join("Contents").join("Resources").join("moduleinfo.json");
     if let Ok(text) = std::fs::read_to_string(&info_path) {
         if let Ok(info) = json5::from_str::<ModuleInfo>(&text) {
-            if let Some(class) = info.classes.iter().find(|c| c.category == "Audio Module Class") {
-                let is_instrument = class
-                    .sub_categories
-                    .iter()
-                    .any(|s| s.eq_ignore_ascii_case("Instrument") || s.eq_ignore_ascii_case("Synth"));
-                return Some(Plugin {
-                    name: info.name,
-                    vendor: info.factory.map(|f| f.vendor).unwrap_or_default(),
+            let vendor = info.factory.map(|f| f.vendor).unwrap_or_default();
+            let plugins: Vec<Plugin> = info
+                .classes
+                .iter()
+                .filter(|c| c.category == AUDIO_CLASS)
+                .map(|c| Plugin {
+                    // Older files give the classes no name of their own.
+                    name: if c.name.is_empty() { info.name.clone() } else { c.name.clone() },
+                    vendor: vendor.clone(),
                     bundle: bundle.to_path_buf(),
-                    binary: find_binary(bundle)?,
-                    cid_hex: class.cid.clone(),
-                    categories: class.sub_categories.clone(),
-                    is_instrument,
-                });
+                    binary: binary.clone(),
+                    cid_hex: c.cid.clone(),
+                    categories: c.sub_categories.clone(),
+                    is_instrument: is_instrument(&c.sub_categories),
+                })
+                .collect();
+            if !plugins.is_empty() {
+                return plugins;
             }
         }
     }
     // No usable metadata - fall back to loading the module.
-    let binary = find_binary(bundle)?;
-    load_plugin(&binary, bundle)
+    load_plugins(&binary, bundle)
 }
 
-/// Discover a plugin by loading its module and reading the factory's audio class.
-fn load_plugin(binary: &Path, bundle: &Path) -> Option<Plugin> {
-    let classes = load_classes(binary);
-    let class = classes.iter().find(|c| c.category == "Audio Module Class")?;
-    let is_instrument = class
-        .sub_categories
+/// Discover plugins by loading the module and reading the factory's audio
+/// classes.
+fn load_plugins(binary: &Path, bundle: &Path) -> Vec<Plugin> {
+    load_classes(binary)
+        .into_iter()
+        .filter(|c| c.category == AUDIO_CLASS)
+        .map(|c| Plugin {
+            is_instrument: is_instrument(&c.sub_categories),
+            name: c.name,
+            vendor: c.vendor,
+            bundle: bundle.to_path_buf(),
+            binary: binary.to_path_buf(),
+            cid_hex: c.cid_hex,
+            categories: c.sub_categories,
+        })
+        .collect()
+}
+
+const AUDIO_CLASS: &str = "Audio Module Class";
+
+fn is_instrument(sub_categories: &[String]) -> bool {
+    sub_categories
         .iter()
-        .any(|s| s.eq_ignore_ascii_case("Instrument") || s.eq_ignore_ascii_case("Synth"));
-    Some(Plugin {
-        name: class.name.clone(),
-        vendor: class.vendor.clone(),
-        bundle: bundle.to_path_buf(),
-        binary: binary.to_path_buf(),
-        cid_hex: class.cid_hex.clone(),
-        categories: class.sub_categories.clone(),
-        is_instrument,
-    })
+        .any(|s| s.eq_ignore_ascii_case("Instrument") || s.eq_ignore_ascii_case("Synth"))
+}
+
+/// Whether the 16 raw bytes of a class id are the id that `hex` names.
+///
+/// A class id has two text forms. The plain form is the bytes in order. The
+/// COM form, which `moduleinfo.json` uses on Windows, has the first three
+/// groups byte-swapped. Both are accepted, on each platform.
+pub(crate) fn cid_matches(raw: &[u8; 16], hex: &str) -> bool {
+    let Some(want) = from_hex(hex.trim()).filter(|b| b.len() == 16) else {
+        return false;
+    };
+    const COM: [usize; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+    want[..] == raw[..] || COM.iter().zip(&want).all(|(&i, &b)| raw[i] == b)
 }
 
 fn find_binary(bundle: &Path) -> Option<PathBuf> {
@@ -357,6 +383,52 @@ fn find_binary(bundle: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn class_id_matches_in_plain_and_com_form() {
+        let raw: [u8; 16] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10];
+        assert!(cid_matches(&raw, "0102030405060708090A0B0C0D0E0F10"));
+        assert!(cid_matches(&raw, "0102030405060708090a0b0c0d0e0f10"));
+        assert!(cid_matches(&raw, "0403020106050807090A0B0C0D0E0F10"));
+        assert!(!cid_matches(&raw, "FF02030405060708090A0B0C0D0E0F10"));
+        assert!(!cid_matches(&raw, ""));
+        assert!(!cid_matches(&raw, "0102"));
+        assert!(!cid_matches(&raw, "not hex"));
+    }
+
+    /// A bundle with two effects and one instrument gives three entries, each
+    /// with its own name and class id.
+    #[test]
+    fn each_audio_class_of_a_bundle_is_a_plugin() {
+        let root = temp_dir("multi");
+        let bundle = root.join("Many.vst3");
+        let arch = bundle.join("Contents").join(ARCH_DIR);
+        std::fs::create_dir_all(&arch).unwrap();
+        std::fs::write(arch.join(BIN), b"").unwrap();
+        let res = bundle.join("Contents").join("Resources");
+        std::fs::create_dir_all(&res).unwrap();
+        std::fs::write(
+            res.join("moduleinfo.json"),
+            r#"{
+              "Name": "Many",
+              "Factory Info": { "Vendor": "V" },
+              "Classes": [
+                { "CID": "AA000000000000000000000000000001", "Category": "Audio Module Class", "Name": "Flanger", "Sub Categories": ["Fx"] },
+                { "CID": "AA000000000000000000000000000002", "Category": "Component Controller Class", "Name": "Flanger UI" },
+                { "CID": "AA000000000000000000000000000003", "Category": "Audio Module Class", "Name": "Chorus", "Sub Categories": ["Fx"] },
+                { "CID": "AA000000000000000000000000000004", "Category": "Audio Module Class", "Sub Categories": ["Instrument"] },
+              ],
+            }"#,
+        )
+        .unwrap();
+        let plugins = parse_bundle(&bundle);
+        let names: Vec<&str> = plugins.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Flanger", "Chorus", "Many"]);
+        assert_eq!(plugins[1].cid_hex, "AA000000000000000000000000000003");
+        assert!(plugins[0].is_effect() && plugins[1].is_effect() && !plugins[2].is_effect());
+        assert!(plugins.iter().all(|p| p.vendor == "V"));
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     /// File names with this platform's plugin-binary extension.
     const BIN: &str = if cfg!(windows) { "Good.vst3" } else { "Good.so" };

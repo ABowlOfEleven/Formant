@@ -69,15 +69,18 @@ unsafe impl Send for PluginInstance {}
 impl PluginInstance {
     /// Load a plugin, returning the processor half and the editor half.
     /// `state`, if given, is restored before the plugin starts to process.
+    /// `class` is the class id of the plugin in the file (see
+    /// [`crate::Plugin::cid_hex`]); `None` or empty means the first plugin.
     pub fn load(
         binary: &std::path::Path,
+        class: Option<&str>,
         max_block: usize,
         sample_rate: f64,
         state: Option<&PluginState>,
     ) -> Result<(Self, PluginEditor)> {
         let (module, factory) = Module::load(binary)?;
         // SAFETY: builds both halves; on error the Arc<Module> drops and unloads.
-        unsafe { build(module, factory, max_block, sample_rate, state) }
+        unsafe { build(module, factory, class, max_block, sample_rate, state) }
     }
 
     /// Queue a normalized (0..1) parameter edit; delivered on the next block.
@@ -170,11 +173,16 @@ impl Drop for PluginInstance {
 unsafe fn build(
     module: Arc<Module>,
     factory: ComPtr<IPluginFactory>,
+    class: Option<&str>,
     max_block: usize,
     sample_rate: f64,
     state: Option<&PluginState>,
 ) -> Result<(PluginInstance, PluginEditor)> {
-    let (cid, name) = audio_class(&factory).ok_or_else(|| anyhow!("no audio module class"))?;
+    let class = class.filter(|c| !c.trim().is_empty());
+    let (cid, name) = audio_class(&factory, class).ok_or_else(|| match class {
+        Some(c) => anyhow!("the file does not hold the plugin with class id {c}"),
+        None => anyhow!("no audio module class"),
+    })?;
 
     // Component + processor.
     let mut obj: *mut std::ffi::c_void = ptr::null_mut();
@@ -329,11 +337,20 @@ fn utf16_to_string(buf: &[u16]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-unsafe fn audio_class(factory: &ComPtr<IPluginFactory>) -> Option<(TUID, String)> {
+/// The audio class to instantiate: the one that `class` names, or the first
+/// one in the file when no class is given.
+unsafe fn audio_class(factory: &ComPtr<IPluginFactory>, class: Option<&str>) -> Option<(TUID, String)> {
     let count = factory.countClasses();
     for i in 0..count {
         let mut info: PClassInfo = std::mem::zeroed();
-        if factory.getClassInfo(i, &mut info) == kResultOk && cstr(&info.category) == "Audio Module Class" {
+        if factory.getClassInfo(i, &mut info) != kResultOk || cstr(&info.category) != "Audio Module Class" {
+            continue;
+        }
+        let wanted = match class {
+            Some(hex) => crate::cid_matches(&info.cid.map(|b| b as u8), hex),
+            None => true,
+        };
+        if wanted {
             return Some((info.cid, cstr(&info.name)));
         }
     }
