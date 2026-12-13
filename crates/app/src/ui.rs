@@ -46,6 +46,8 @@ pub struct FormantApp {
     status: String,
     // Node editor state.
     selected: Option<NodeId>,
+    /// Size of the node canvas in the last frame, to put new nodes in view.
+    canvas_size: Vec2,
     dragging_from: Option<NodeId>,
     pan: Vec2,
     zoom: f32,
@@ -135,6 +137,7 @@ impl FormantApp {
             render_devices: Vec::new(),
             status: String::new(),
             selected: None,
+            canvas_size: Vec2::new(800.0, 500.0),
             dragging_from: None,
             pan: Vec2::ZERO,
             zoom: 1.0,
@@ -1156,6 +1159,7 @@ impl eframe::App for FormantApp {
             self.session_dirty = true;
         }
         self.reconcile_vsts();
+        self.engine.drop_retired_effects();
         self.drain_gui_edits();
         // A change made in a plugin's own window can be something that is not
         // a parameter, and the plugin does not report it. Read the state of
@@ -1510,9 +1514,13 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
             .default_size(280.0)
             .size_range(220.0..=520.0)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.draw_inspector(ui));
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    // The content takes the panel's width. Without the
+                    // limit, one long row makes the panel wider and all
+                    // the controls move.
+                    ui.set_max_width(ui.available_width());
+                    self.draw_inspector(ui);
+                });
             });
         // The graph canvas fills whatever space is left.
         egui::CentralPanel::default().show(ui, |ui| {
@@ -1525,6 +1533,15 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
     fn draw_canvas(&mut self, ui: &mut egui::Ui, canvas: Rect, bg: egui::Response) {
         let painter = ui.painter_at(canvas);
         painter.rect_filled(canvas, CornerRadius::same(8), theme::BG);
+        self.canvas_size = canvas.size();
+
+        // Delete removes the selected node, but not while a text box has the keys.
+        if let Some(id) = self.selected {
+            let typing = ui.memory(|m| m.focused().is_some());
+            if !typing && ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+                self.delete_node(id);
+            }
+        }
 
         if self.dragging_from.is_none() && bg.dragged() {
             self.pan += bg.drag_delta();
@@ -1638,9 +1655,26 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
                     n.pos[1] += d.y;
                 }
             }
-            if resp.clicked() {
+            if resp.clicked() || resp.drag_started() {
                 self.selected = Some(id);
             }
+            resp.context_menu(|ui| {
+                self.selected = Some(id);
+                if ui.button(if bypass { "Enable" } else { "Bypass" }).clicked() {
+                    if let Some(n) = self.graph.node_mut(id) {
+                        n.bypass = !bypass;
+                    }
+                    ui.close();
+                }
+                if self.graph.connections.iter().any(|c| c.to == id) && ui.button("Remove input wires").clicked() {
+                    self.graph.disconnect_into(id);
+                    ui.close();
+                }
+                if !matches!(kind, NodeKind::Input | NodeKind::Output) && ui.button(RichText::new("Delete node").color(theme::EMBER)).clicked() {
+                    self.delete_node(id);
+                    ui.close();
+                }
+            });
 
             let selected = self.selected == Some(id);
             let accent = node_accent(kind);
@@ -1664,7 +1698,14 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
             if kind != NodeKind::Input {
                 let p = rect.left_center();
                 hw::jack(&painter, p, zoom, theme::EMBER);
-                if ui.interact(Rect::from_center_size(p, hit), egui::Id::new(("fmt_in", id)), Sense::click()).clicked() {
+                // A click on a jack that has wires removes them. The hover
+                // text says so; Ctrl+Z puts them back.
+                if self.graph.connections.iter().any(|c| c.to == id)
+                    && ui
+                        .interact(Rect::from_center_size(p, hit), egui::Id::new(("fmt_in", id)), Sense::click())
+                        .on_hover_text("Click to remove the wires into this node")
+                        .clicked()
+                {
                     self.graph.disconnect_into(id);
                 }
             }
@@ -1695,13 +1736,38 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
         }
     }
 
+    /// Where a new node goes: the middle of the part of the canvas that is in
+    /// view, moved down and right until it is not on top of another node.
+    fn new_node_pos(&self) -> [f32; 2] {
+        let centre = (self.canvas_size * 0.5 - self.pan) / self.zoom - NODE_SIZE * 0.5;
+        let mut pos = [centre.x, centre.y];
+        for _ in 0..40 {
+            let taken = self.graph.nodes.iter().any(|n| (n.pos[0] - pos[0]).abs() < 20.0 && (n.pos[1] - pos[1]).abs() < 20.0);
+            if !taken {
+                break;
+            }
+            pos[0] += 28.0;
+            pos[1] += 28.0;
+        }
+        pos
+    }
+
+    /// Remove a node. The input and the output stay.
+    fn delete_node(&mut self, id: NodeId) {
+        let fixed = self.graph.node(id).is_none_or(|n| matches!(n.params.kind(), NodeKind::Input | NodeKind::Output));
+        if !fixed {
+            self.graph.remove_node(id);
+            self.selected = None;
+        }
+    }
+
     fn draw_inspector(&mut self, ui: &mut egui::Ui) {
         theme::card(ui.style()).show(ui, |ui| {
             ui.label(RichText::new("ADD NODE").color(theme::CYAN).strong());
             ui.horizontal_wrapped(|ui| {
                 for kind in NodeKind::EFFECTS {
                     if ui.button(kind.label()).on_hover_text(kind_help(kind)).clicked() {
-                        let pos = [-self.pan.x + 220.0, -self.pan.y + 220.0];
+                        let pos = self.new_node_pos();
                         let id = self.graph.add_node(kind.default_params(), pos);
                         self.selected = Some(id);
                     }
@@ -1775,7 +1841,7 @@ self.graph = Graph::default_chain();
                 for (name, vendor, binary, class) in &effects {
                     ui.horizontal(|ui| {
                         if ui.button("+").clicked() {
-                            let pos = [-self.pan.x + 250.0, -self.pan.y + 280.0];
+                            let pos = self.new_node_pos();
                             let id = self.graph.add_node(
                                 NodeParams::Vst3 {
                                     binary: binary.clone(),
@@ -1839,12 +1905,12 @@ self.graph = Graph::default_chain();
                         Some(plist) if !plist.is_empty() => {
                             egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
                                 for p in plist.iter_mut() {
+                                    // The name has its own line and is cut to
+                                    // the panel's width, so a long name does
+                                    // not make the panel wider.
+                                    ui.add(egui::Label::new(RichText::new(&p.name).small()).truncate());
                                     ui.horizontal(|ui| {
-                                        let resp = ui.add(
-                                            egui::Slider::new(&mut p.value, 0.0..=1.0)
-                                                .show_value(false)
-                                                .text(&p.name),
-                                        );
+                                        let resp = ui.add(egui::Slider::new(&mut p.value, 0.0..=1.0).show_value(false));
                                         if resp.changed() {
                                             let v = p.value as f64;
                                             self.engine.set_effect_param(id, p.id, v);
@@ -1892,9 +1958,8 @@ self.graph = Graph::default_chain();
 
             if !matches!(kind, NodeKind::Input | NodeKind::Output) {
                 ui.add_space(6.0);
-                if ui.button(RichText::new("Delete node").color(theme::EMBER)).clicked() {
-                    self.graph.remove_node(id);
-                    self.selected = None;
+                if ui.button(RichText::new("Delete node").color(theme::EMBER)).on_hover_text("Remove this node (Delete).").clicked() {
+                    self.delete_node(id);
                 }
             }
         });
