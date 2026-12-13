@@ -1741,13 +1741,19 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
     fn new_node_pos(&self) -> [f32; 2] {
         let centre = (self.canvas_size * 0.5 - self.pan) / self.zoom - NODE_SIZE * 0.5;
         let mut pos = [centre.x, centre.y];
+        // Each try is one row lower and a little to the right, so a run of
+        // new nodes makes a column in which each title can be read.
         for _ in 0..40 {
-            let taken = self.graph.nodes.iter().any(|n| (n.pos[0] - pos[0]).abs() < 20.0 && (n.pos[1] - pos[1]).abs() < 20.0);
+            let taken = self
+                .graph
+                .nodes
+                .iter()
+                .any(|n| (n.pos[0] - pos[0]).abs() < NODE_SIZE.x && (n.pos[1] - pos[1]).abs() < NODE_SIZE.y);
             if !taken {
                 break;
             }
-            pos[0] += 28.0;
-            pos[1] += 28.0;
+            pos[0] += 24.0;
+            pos[1] += NODE_SIZE.y + 12.0;
         }
         pos
     }
@@ -1763,6 +1769,7 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
 
     fn draw_inspector(&mut self, ui: &mut egui::Ui) {
         theme::card(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width()); // all cards as wide as the panel
             ui.label(RichText::new("ADD NODE").color(theme::CYAN).strong());
             ui.horizontal_wrapped(|ui| {
                 for kind in NodeKind::EFFECTS {
@@ -1794,6 +1801,7 @@ self.graph = Graph::default_chain();
 
         ui.add_space(8.0);
         theme::card(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width()); // all cards as wide as the panel
             ui.horizontal(|ui| {
                 ui.label(RichText::new("VST3 PLUGINS").color(theme::CYAN).strong());
                 // The scan loads plugins to read their names, which can take many
@@ -1862,6 +1870,7 @@ self.graph = Graph::default_chain();
 
         ui.add_space(8.0);
         theme::card(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width()); // all cards as wide as the panel
             ui.label(RichText::new("INSPECTOR").color(theme::CYAN).strong());
             let Some(id) = self.selected else {
                 ui.label(RichText::new("select a node").color(theme::MUTED).small());
