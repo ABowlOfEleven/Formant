@@ -68,5 +68,10 @@ and the Inspector shows the plugin's inputs and outputs. A stereo plugin makes
 the signal after it stereo, so the effects after it run one time for each
 side. To save CPU, select **Mix output to mono** in the Inspector.
 
+Some plugins follow the host tempo, for example a delay with its time set in
+notes, or an LFO in sync mode. Formant gives them a tempo that you set with
+**Tempo** in the VST3 plugins card. The default is 120 BPM. Many plugins
+follow the tempo only when their sync switch is on.
+
 On Linux, Formant looks for plugins in the folders that the
 [README](../../README.md#linux-notes) lists.
