@@ -179,7 +179,9 @@ Mix in copies of the voice that move in pitch. The voice becomes thicker.
 Other people hear the stereo only if their application takes a stereo
 microphone. Most voice chat is mono. Put a stereo effect near the end of the
 chain: each effect after it runs one time for the left and one time for the
-right. A VST3 plugin stays mono.
+right. A VST3 plugin with a stereo output is a stereo effect too. The node
+editor shows the width of each plugin node, and you can set a plugin node to
+mix its output to mono.
 
 ## Routing
 
