@@ -11,6 +11,11 @@ Changelog. The project uses semantic versioning.
   a node gives a menu to bypass it, remove its input wires or delete it.
 - VST3 plugins get a host transport that plays at 120 BPM, for plugins that
   follow the host tempo.
+- Stereo VST3 plugins: a plugin with a stereo output now makes the signal
+  stereo, as the stereo reverb and chorus do. The node shows if the plugin is
+  mono or stereo, and the Inspector shows its inputs and outputs.
+- A **Mix output to mono** option for a stereo plugin node, so the effects
+  after it use less CPU.
 
 ### Changed
 
@@ -27,6 +32,11 @@ Changelog. The project uses semantic versioning.
 - A new node was put out of view when the node editor was zoomed.
 - The Inspector changed width when a plugin had long parameter names.
 - A plugin that was removed from the chain was shut down on the audio thread.
+- After an audio device change or loss, the engine restart no longer resets
+  the mic mode, mute and bypass.
+- Formant now asks each VST3 plugin which channels it uses. A mono plugin, or
+  a plugin with a side-chain input or extra outputs, now gets the buses it
+  expects. A plugin with more than two channels on its main bus does not load.
 
 ## [1.2.1]
 

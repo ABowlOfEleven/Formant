@@ -97,6 +97,7 @@ fn run_vst_test(name: &str, secs: u64) -> anyhow::Result<()> {
             name: plugin.name.clone(),
             params: Vec::new(),
             state: Default::default(),
+            mono: false,
         },
         pos,
     );

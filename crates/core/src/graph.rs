@@ -260,6 +260,26 @@ pub trait AudioEffect: Send {
     fn process(&mut self, input: &[Sample], output: &mut [Sample]);
     /// Set a normalized (0..1) plugin parameter. No-op for built-ins.
     fn set_param(&mut self, _id: u32, _value: f64) {}
+
+    /// Process a stereo block. All four slices have the same length. The
+    /// default runs [`Self::process`] on the mean of both sides and sends the
+    /// result to both sides, so a mono effect needs nothing more.
+    fn process_stereo(&mut self, input: [&[Sample]; 2], output: [&mut [Sample]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        // The right output holds the mixed input until the left one is done.
+        for ((m, l), r) in out_r.iter_mut().zip(in_l).zip(in_r) {
+            *m = 0.5 * (l + r);
+        }
+        self.process(out_r, out_l);
+        out_r.copy_from_slice(out_l);
+    }
+
+    /// True if the effect can give a different left and right output. The
+    /// graph then treats its node as one that makes the signal stereo.
+    fn stereo_out(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -507,6 +527,7 @@ impl NodeKind {
                 name: "VST3".into(),
                 params: Vec::new(),
                 state: Vst3State::default(),
+                mono: false,
             },
         }
     }
@@ -783,6 +804,10 @@ pub enum NodeParams {
         params: Vec<(u32, f64)>,
         #[serde(default)]
         state: Vst3State,
+        /// Mix the plugin's output to mono, so the effects after it run one
+        /// time and not one time for each side.
+        #[serde(default)]
+        mono: bool,
     },
     /// The reverb with a wide tail. The fields are the same as for `Reverb`.
     StereoReverb {
@@ -1071,6 +1096,31 @@ impl Graph {
             }
         }
         order
+    }
+
+    /// Where the signal is stereo: for each node, whether its input and its
+    /// output have a different left and right. `plugin_stereo` gives the
+    /// output width of the plugin of a `Vst3` node, or `None` while the
+    /// plugin is not loaded (the node then passes its input through). The
+    /// rules are the same as in [`GraphProcessor`].
+    pub fn widths(&self, plugin_stereo: impl Fn(NodeId) -> Option<bool>) -> HashMap<NodeId, (bool, bool)> {
+        let upstreams = self.upstreams_map();
+        let mut out: HashMap<NodeId, (bool, bool)> = HashMap::new();
+        for id in self.exec_order() {
+            let Some(node) = self.node(id) else { continue };
+            let wide_in = upstreams
+                .get(&id)
+                .is_some_and(|ups| ups.iter().any(|u| out.get(u).is_some_and(|w| w.1)));
+            let wide_out = if node.bypass {
+                wide_in
+            } else if let NodeParams::Vst3 { mono, .. } = &node.params {
+                !mono && plugin_stereo(id).unwrap_or(wide_in)
+            } else {
+                wide_in || node.params.kind().makes_stereo()
+            };
+            out.insert(id, (wide_in, wide_out));
+        }
+        out
     }
 
     /// Total delay the active chain adds, in samples.
@@ -1621,6 +1671,13 @@ pub struct GraphProcessor {
     upstreams: HashMap<NodeId, Vec<NodeId>>,
     /// True for each node whose input has a different left and right.
     stereo_in: HashMap<NodeId, bool>,
+    /// True for each node whose output has a different left and right.
+    stereo_out: HashMap<NodeId, bool>,
+    /// The parameters of each built-in node, to make a right-side processor
+    /// when the width changes without a new graph (a plugin installed).
+    params: HashMap<NodeId, NodeParams>,
+    /// `Vst3` nodes whose output is mixed to mono.
+    mono_out: HashMap<NodeId, bool>,
     /// The Output node, if any.
     output: Option<NodeId>,
     /// A soloed node whose signal replaces the output, if any.
@@ -1648,6 +1705,9 @@ impl GraphProcessor {
             order: Vec::new(),
             upstreams: HashMap::new(),
             stereo_in: HashMap::new(),
+            stereo_out: HashMap::new(),
+            params: HashMap::new(),
+            mono_out: HashMap::new(),
             output: None,
             solo: None,
             node_bufs: HashMap::new(),
@@ -1670,13 +1730,18 @@ impl GraphProcessor {
     /// is dropped: dropping a plugin shuts it down and frees memory, which
     /// does not belong on the audio thread.
     pub fn install_effect(&mut self, id: NodeId, effect: Box<dyn AudioEffect>) -> Option<Box<dyn AudioEffect>> {
-        self.effects.insert(id, effect)
+        let old = self.effects.insert(id, effect);
+        // A stereo plugin makes the signal after it stereo.
+        self.update_width();
+        old
     }
 
     /// Take the effect of a node out. See [`Self::install_effect`] for why it
     /// is returned.
     pub fn remove_effect(&mut self, id: NodeId) -> Option<Box<dyn AudioEffect>> {
-        self.effects.remove(&id)
+        let old = self.effects.remove(&id);
+        self.update_width();
+        old
     }
 
     /// Route a parameter edit to a node's effect.
@@ -1696,13 +1761,29 @@ impl GraphProcessor {
         self.kinds.retain(|id, _| graph.node(*id).is_some());
         self.node_bufs.retain(|id, _| graph.node(*id).is_some());
         self.bypass.retain(|id, _| graph.node(*id).is_some());
+        self.params.retain(|id, _| graph.node(*id).is_some());
+        self.mono_out.retain(|id, _| graph.node(*id).is_some());
 
         for node in &graph.nodes {
             self.bypass.insert(node.id, node.bypass);
             self.kinds.insert(node.id, node.params.kind());
             // Vst3 nodes are driven by the effects map, not a NodeProc.
-            if node.params.kind() == NodeKind::Vst3 {
+            if let NodeParams::Vst3 { mono, .. } = &node.params {
+                self.mono_out.insert(node.id, *mono);
+                self.params.remove(&node.id);
                 continue;
+            }
+            self.mono_out.remove(&node.id);
+            match self.params.get_mut(&node.id) {
+                Some(p) => p.clone_from(&node.params),
+                None => {
+                    self.params.insert(node.id, node.params.clone());
+                }
+            }
+            if let Some(proc) = self.procs_right.get_mut(&node.id) {
+                if same_kind(proc, node) {
+                    proc.set_params(&node.params);
+                }
             }
             match self.procs.get_mut(&node.id) {
                 Some(proc) if same_kind(proc, node) => proc.set_params(&node.params),
@@ -1716,36 +1797,58 @@ impl GraphProcessor {
         self.output = graph.output_id();
         self.solo = graph.solo_node();
 
-        // Find where the signal is stereo. In execution order, each node's
-        // inputs are known before the node itself.
+        self.update_width();
+    }
+
+    /// Find where the signal is stereo, and give each mono effect with a
+    /// stereo input its own processor for the right side. Runs when the graph
+    /// changes and when a plugin is installed or removed: the width of a
+    /// plugin node is known only once its plugin is there.
+    fn update_width(&mut self) {
         self.stereo_in.clear();
-        let mut stereo_out: HashMap<NodeId, bool> = HashMap::new();
-        for id in &self.order {
-            let Some(node) = graph.node(*id) else { continue };
-            let kind = node.params.kind();
+        self.stereo_out.clear();
+        // In execution order, each node's inputs are known before the node
+        // itself.
+        for idx in 0..self.order.len() {
+            let id = self.order[idx];
+            let Some(kind) = self.kinds.get(&id).copied() else { continue };
+            let bypassed = self.bypass.get(&id).copied().unwrap_or(false);
             let wide_in = self
                 .upstreams
-                .get(id)
-                .is_some_and(|ups| ups.iter().any(|u| stereo_out.get(u).copied().unwrap_or(false)));
-            self.stereo_in.insert(*id, wide_in);
-            stereo_out.insert(*id, wide_in || (kind.makes_stereo() && !node.bypass));
+                .get(&id)
+                .is_some_and(|ups| ups.iter().any(|u| self.stereo_out.get(u).copied().unwrap_or(false)));
+            let wide_out = if bypassed {
+                wide_in
+            } else if kind == NodeKind::Vst3 {
+                // A plugin that is not there passes its input through.
+                let mono = self.mono_out.get(&id).copied().unwrap_or(false);
+                !mono && self.effects.get(&id).map_or(wide_in, |e| e.stereo_out())
+            } else {
+                wide_in || kind.makes_stereo()
+            };
+            self.stereo_in.insert(id, wide_in);
+            self.stereo_out.insert(id, wide_out);
 
             // A mono effect with a stereo input needs its own state for the
             // right side. A plugin and a node that makes stereo do not.
             let needs_right = wide_in
                 && !kind.makes_stereo()
                 && !matches!(kind, NodeKind::Vst3 | NodeKind::Input | NodeKind::Output);
-            if needs_right {
-                match self.procs_right.get_mut(id) {
-                    Some(proc) if same_kind(proc, node) => proc.set_params(&node.params),
-                    _ => {
-                        self.procs_right.insert(*id, NodeProc::new(&node.params));
-                    }
+            let have_right = self.procs_right.get(&id).is_some_and(|p| p.kind() == kind);
+            if needs_right && !have_right {
+                if let Some(params) = self.params.get(&id) {
+                    self.procs_right.insert(id, NodeProc::new(params));
                 }
-            } else {
-                self.procs_right.remove(id);
+            } else if !needs_right {
+                self.procs_right.remove(&id);
             }
         }
+    }
+
+    /// True if the output of a node has a different left and right, as far
+    /// as the processor knows. For tests and diagnostics.
+    pub fn is_stereo_out(&self, id: NodeId) -> bool {
+        self.stereo_out.get(&id).copied().unwrap_or(false)
     }
 
     pub fn vad(&self) -> f32 {
@@ -1833,18 +1936,21 @@ impl GraphProcessor {
                 b_l[..n].copy_from_slice(&a_l[..n]);
                 b_r[..n].copy_from_slice(&a_r[..n]);
             } else if kind == NodeKind::Vst3 {
-                // A plugin runs as a mono effect for now. A stereo input is
-                // mixed to mono for it.
-                if wide_in {
-                    for (l, r) in a_l[..n].iter_mut().zip(&a_r[..n]) {
-                        *l = 0.5 * (*l + *r);
+                // The plugin decides how it reads a stereo input and if its
+                // output is stereo. See `AudioEffect::process_stereo`.
+                match effects.get_mut(&id) {
+                    Some(effect) => effect.process_stereo([&a_l[..n], &a_r[..n]], [&mut b_l[..n], &mut b_r[..n]]),
+                    None => {
+                        b_l[..n].copy_from_slice(&a_l[..n]);
+                        b_r[..n].copy_from_slice(&a_r[..n]);
                     }
                 }
-                match effects.get_mut(&id) {
-                    Some(effect) => effect.process(&a_l[..n], &mut b_l[..n]),
-                    None => b_l[..n].copy_from_slice(&a_l[..n]),
+                if self.mono_out.get(&id).copied().unwrap_or(false) {
+                    for (l, r) in b_l[..n].iter_mut().zip(b_r[..n].iter_mut()) {
+                        *l = 0.5 * (*l + *r);
+                        *r = *l;
+                    }
                 }
-                b_r[..n].copy_from_slice(&b_l[..n]);
             } else if let Some(proc) = procs.get_mut(&id) {
                 if !proc.process_stereo([&a_l[..n], &a_r[..n]], [&mut b_l[..n], &mut b_r[..n]]) {
                     proc.process(
@@ -1992,7 +2098,7 @@ mod tests {
         let mut g = Graph { nodes: Vec::new(), connections: Vec::new(), next_id: 1 };
         let inp = g.add_node(NodeParams::Input, [0.0, 0.0]);
         let vst = g.add_node(
-            NodeParams::Vst3 { binary: "x".into(), class: String::new(), name: "Test".into(), params: Vec::new(), state: Default::default() },
+            NodeParams::Vst3 { binary: "x".into(), class: String::new(), name: "Test".into(), params: Vec::new(), state: Default::default(), mono: false },
             [1.0, 0.0],
         );
         let out = g.add_node(NodeParams::Output, [2.0, 0.0]);
@@ -2351,6 +2457,182 @@ mod tests {
         let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
         let db = 20.0 * (rms(&l) / rms(&r)).log10();
         assert!(db.abs() < 1.5, "sides differ by {db:.2} dB");
+    }
+
+    /// A fake stereo plugin: the right side comes out at half level.
+    struct Widen;
+    impl AudioEffect for Widen {
+        fn process(&mut self, input: &[f32], output: &mut [f32]) {
+            output.copy_from_slice(input);
+        }
+        fn process_stereo(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+            let [in_l, in_r] = input;
+            let [out_l, out_r] = output;
+            out_l.copy_from_slice(in_l);
+            for (o, x) in out_r.iter_mut().zip(in_r) {
+                *o = 0.5 * x;
+            }
+        }
+        fn stereo_out(&self) -> bool {
+            true
+        }
+    }
+
+    /// A fake mono plugin that keeps the default stereo entry point.
+    struct Half;
+    impl AudioEffect for Half {
+        fn process(&mut self, input: &[f32], output: &mut [f32]) {
+            for (o, x) in output.iter_mut().zip(input) {
+                *o = 0.5 * x;
+            }
+        }
+    }
+
+    fn vst_params(mono: bool) -> NodeParams {
+        NodeParams::Vst3 { binary: "x".into(), class: String::new(), name: "Test".into(), params: Vec::new(), state: Default::default(), mono }
+    }
+
+    fn id_of(g: &Graph, kind: NodeKind) -> NodeId {
+        g.nodes.iter().find(|n| n.params.kind() == kind).unwrap().id
+    }
+
+    fn run_block(p: &mut GraphProcessor) -> (Vec<f32>, Vec<f32>) {
+        let input: Vec<f32> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+        p.process_stereo(&input, &mut l, &mut r);
+        (l, r)
+    }
+
+    #[test]
+    fn a_stereo_plugin_installed_later_makes_the_effects_after_it_run_per_side() {
+        let g = Graph::linear(vec![vst_params(false), NodeKind::Eq.default_params()]);
+        let (vst, eq) = (id_of(&g, NodeKind::Vst3), id_of(&g, NodeKind::Eq));
+        let mut p = GraphProcessor::new(&g);
+        // The width of the plugin is not known yet: it passes through.
+        assert!(!p.is_stereo_out(vst));
+        assert!(!p.procs_right.contains_key(&eq));
+        let (l, r) = run_block(&mut p);
+        assert_eq!(l, r);
+
+        // Installed after apply_graph, on the audio thread.
+        p.install_effect(vst, Box::new(Widen));
+        assert!(p.is_stereo_out(vst));
+        assert!(p.is_stereo_out(eq));
+        assert!(p.procs_right.contains_key(&eq), "the EQ has no right side");
+        let (l, r) = run_block(&mut p);
+        assert!(sides_differ(&l, &r), "the plugin did not make the signal stereo");
+
+        // Removed: mono again.
+        assert!(p.remove_effect(vst).is_some());
+        assert!(!p.is_stereo_out(vst));
+        assert!(!p.procs_right.contains_key(&eq));
+
+        // A new graph keeps the width of an installed plugin.
+        p.install_effect(vst, Box::new(Widen));
+        p.apply_graph(&g);
+        assert!(p.procs_right.contains_key(&eq));
+    }
+
+    #[test]
+    fn the_mono_setting_mixes_a_stereo_plugin_down() {
+        let g = Graph::linear(vec![vst_params(true), NodeKind::Eq.default_params()]);
+        let (vst, eq) = (id_of(&g, NodeKind::Vst3), id_of(&g, NodeKind::Eq));
+        let mut p = GraphProcessor::new(&g);
+        p.install_effect(vst, Box::new(Widen));
+        assert!(!p.is_stereo_out(vst));
+        assert!(!p.procs_right.contains_key(&eq), "the EQ runs two times for nothing");
+        let (l, r) = run_block(&mut p);
+        assert_eq!(l, r);
+        // The mix is the mean of the two sides: 0.75 of the input here.
+        let input = (5.0f32 * 0.05).sin() * 0.3;
+        let (mut only, mut only_r) = (vec![0.0; 1], vec![0.0; 1]);
+        let single = Graph::linear(vec![vst_params(true)]);
+        let mut q = GraphProcessor::new(&single);
+        q.install_effect(id_of(&single, NodeKind::Vst3), Box::new(Widen));
+        q.process_stereo(&[input], &mut only, &mut only_r);
+        assert!((only[0] - 0.75 * input).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bypassed_stereo_plugin_adds_no_width() {
+        let mut g = Graph::linear(vec![vst_params(false), NodeKind::Eq.default_params()]);
+        let (vst, eq) = (id_of(&g, NodeKind::Vst3), id_of(&g, NodeKind::Eq));
+        g.node_mut(vst).unwrap().bypass = true;
+        let mut p = GraphProcessor::new(&g);
+        p.install_effect(vst, Box::new(Widen));
+        assert!(!p.is_stereo_out(vst));
+        assert!(!p.procs_right.contains_key(&eq));
+        let (l, r) = run_block(&mut p);
+        assert_eq!(l, r);
+
+        // Bypass off: the plugin is stereo again.
+        g.node_mut(vst).unwrap().bypass = false;
+        p.apply_graph(&g);
+        assert!(p.is_stereo_out(vst));
+        assert!(p.procs_right.contains_key(&eq));
+    }
+
+    #[test]
+    fn a_bypassed_plugin_keeps_the_width_of_its_input() {
+        let mut g = Graph::linear(vec![NodeKind::StereoChorus.default_params(), vst_params(false), NodeKind::Eq.default_params()]);
+        let (vst, eq) = (id_of(&g, NodeKind::Vst3), id_of(&g, NodeKind::Eq));
+        g.node_mut(vst).unwrap().bypass = true;
+        let mut p = GraphProcessor::new(&g);
+        p.install_effect(vst, Box::new(Half));
+        assert!(p.is_stereo_out(vst));
+        assert!(p.procs_right.contains_key(&eq));
+    }
+
+    #[test]
+    fn a_mono_plugin_after_a_stereo_node_makes_the_signal_mono() {
+        let g = Graph::linear(vec![NodeKind::StereoChorus.default_params(), vst_params(false), NodeKind::Eq.default_params()]);
+        let (vst, eq) = (id_of(&g, NodeKind::Vst3), id_of(&g, NodeKind::Eq));
+        let mut p = GraphProcessor::new(&g);
+        // Before the plugin is there, it passes the stereo signal through.
+        assert!(p.is_stereo_out(vst));
+        assert!(p.procs_right.contains_key(&eq));
+        p.install_effect(vst, Box::new(Half));
+        assert!(!p.is_stereo_out(vst));
+        assert!(!p.procs_right.contains_key(&eq));
+        let mut last = (Vec::new(), Vec::new());
+        for _ in 0..20 {
+            last = run_block(&mut p);
+        }
+        assert_eq!(last.0, last.1, "the mono plugin output should go to both sides");
+        assert!(last.0.iter().any(|v| v.abs() > 1e-3), "no signal");
+    }
+
+    #[test]
+    fn graph_widths_agree_with_the_processor() {
+        let mut g = Graph::linear(vec![
+            NodeKind::StereoChorus.default_params(),
+            vst_params(false),
+            NodeKind::Eq.default_params(),
+            vst_params(false),
+            NodeKind::Gain.default_params(),
+        ]);
+        let vsts: Vec<NodeId> = g.nodes.iter().filter(|n| n.params.kind() == NodeKind::Vst3).map(|n| n.id).collect();
+        for case in 0..4 {
+            g.node_mut(vsts[1]).unwrap().bypass = case == 3;
+            let mut p = GraphProcessor::new(&g);
+            // Case 0: no plugins. 1: mono then stereo. 2 and 3: stereo then mono.
+            let stereo = |i: usize| match case {
+                0 => None,
+                1 => Some(i == 1),
+                _ => Some(i == 0),
+            };
+            for (i, &id) in vsts.iter().enumerate() {
+                match stereo(i) {
+                    Some(true) => drop(p.install_effect(id, Box::new(Widen))),
+                    Some(false) => drop(p.install_effect(id, Box::new(Half))),
+                    None => {}
+                }
+            }
+            let widths = g.widths(|id| stereo(vsts.iter().position(|&v| v == id).unwrap()));
+            for node in &g.nodes {
+                assert_eq!(widths[&node.id].1, p.is_stereo_out(node.id), "case {case}, node {:?}", node.params.kind());
+            }
+        }
     }
 
     #[test]

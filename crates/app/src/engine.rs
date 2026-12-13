@@ -45,8 +45,15 @@ pub struct Engine {
 
 impl Engine {
     /// Resolve devices, start the duplex backend with the graph, and launch the
-    /// hotkey listener.
+    /// hotkey listener. The live controls start fresh.
     pub fn start(config: &Config, initial_graph: Graph) -> Result<Self> {
+        Self::start_with(config, initial_graph, None)
+    }
+
+    /// Like [`Self::start`], but keeps the given live controls (mic mode,
+    /// mute, bypass) when there are some. A restart uses this, so a new
+    /// device does not change what the user set.
+    pub fn start_with(config: &Config, initial_graph: Graph, controls: Option<Arc<Controls>>) -> Result<Self> {
         let routing = formant_audio::resolve(&config.devices)?;
         let mic_name = routing.mic.name.clone();
         let output_names = routing.outputs.iter().map(|o| o.name.clone()).collect();
@@ -54,9 +61,7 @@ impl Engine {
         let mut backend = Backend::new(routing.mic.id.clone(), routing.backend_outputs());
         let stats = backend.stats();
 
-        let controls = Controls::new(MuteMode::Vad);
-        controls.set_monitor_on(config.monitor.on);
-        controls.set_monitor_db(config.monitor.level_db);
+        let controls = controls_for(config, controls);
         let meters = Arc::new(Meters::default());
         let graph = Arc::new(Mutex::new(initial_graph.clone()));
         let graph_dirty = Arc::new(AtomicBool::new(true));
@@ -261,6 +266,44 @@ impl Drop for Engine {
     }
 }
 
+/// The live controls for an engine: the given ones, or new ones. The
+/// headphone switch and level always follow the config.
+fn controls_for(config: &Config, keep: Option<Arc<Controls>>) -> Arc<Controls> {
+    let controls = keep.unwrap_or_else(|| Controls::new(MuteMode::Vad));
+    controls.set_monitor_on(config.monitor.on);
+    controls.set_monitor_db(config.monitor.level_db);
+    controls
+}
+
 fn peak(buf: &[f32]) -> f32 {
     buf.iter().fold(0.0f32, |m, &s| m.max(s.abs()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_controls_hold_live_state_and_follow_monitor_config() {
+        let mut config = Config::default();
+        let old = Controls::new(MuteMode::Vad);
+        old.set_mode(MuteMode::PushToTalk);
+        old.set_muted(true);
+        old.set_global_bypass(true);
+        config.monitor.on = false;
+        config.monitor.level_db = -6.0;
+
+        let kept = controls_for(&config, Some(Arc::clone(&old)));
+        assert!(Arc::ptr_eq(&kept, &old));
+        assert_eq!(kept.mode(), MuteMode::PushToTalk);
+        assert!(kept.muted());
+        assert!(kept.global_bypass());
+        assert!(!kept.monitor_on());
+        assert!((kept.monitor_level() - 10f32.powf(-6.0 / 20.0)).abs() < 1e-6);
+
+        let fresh = controls_for(&config, None);
+        assert_eq!(fresh.mode(), MuteMode::Vad);
+        assert!(!fresh.muted());
+        assert!(!fresh.monitor_on());
+    }
 }

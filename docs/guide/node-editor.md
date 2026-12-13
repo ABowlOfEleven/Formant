@@ -60,8 +60,13 @@ The Inspector shows all controls of the selected node, a **solo** switch, and
 4. Select it and click **Open plugin editor** to open the plugin's own window.
 
 Formant saves the full state of each plugin in your presets and in the
-session. A plugin node is mono. Only effect plugins are of use; an instrument
-plugin makes no sound from a voice.
+session. Only effect plugins are of use; an instrument plugin makes no sound
+from a voice.
+
+A plugin can be mono or stereo. The small text under the node name shows it,
+and the Inspector shows the plugin's inputs and outputs. A stereo plugin makes
+the signal after it stereo, so the effects after it run one time for each
+side. To save CPU, select **Mix output to mono** in the Inspector.
 
 On Linux, Formant looks for plugins in the folders that the
 [README](../../README.md#linux-notes) lists.

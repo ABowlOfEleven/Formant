@@ -4,8 +4,12 @@
 //! - [`crate::editor::PluginEditor`] - the **controller/editor** half, kept on the
 //!   UI thread; parameters and the plugin's own GUI window.
 //!
-//! Both share the loaded [`Module`] via `Arc`. Mono bridge: present the plugin a
-//! stereo bus, feed mono to both channels, take the left channel out.
+//! Both share the loaded [`Module`] via `Arc`.
+//!
+//! Channels: the main input and output bus each have one or two channels, as
+//! the plugin agrees at load time (see [`Layout`]). Other buses (side-chain
+//! inputs, aux outputs) stay inactive, but get buffers as the VST3 rules
+//! require.
 
 use std::ptr;
 use std::sync::{Arc, Mutex};
@@ -13,9 +17,9 @@ use std::sync::{Arc, Mutex};
 use anyhow::{anyhow, bail, Result};
 use vst3::ComPtr;
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessor, IAudioProcessorTrait, IComponent,
-    IComponentTrait, IComponent_iid, IConnectionPoint, IEditController,
-    IEditControllerTrait, IEditController_iid, ParameterInfo, ProcessContext, ProcessData, ProcessSetup,
+    AudioBusBuffers, AudioBusBuffers__type0, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent,
+    IComponentTrait, IComponent_iid, IConnectionPoint, IEditController, IEditControllerTrait,
+    IEditController_iid, ParameterInfo, ProcessContext, ProcessData, ProcessSetup, SpeakerArrangement,
 };
 use vst3::Steinberg::{
     kResultOk, FUnknown, IPluginBaseTrait, IPluginFactory, IPluginFactory3, IPluginFactory3Trait, IPluginFactoryTrait,
@@ -41,7 +45,11 @@ pub struct ParamDesc {
 // VST3 ABI constants (fixed by the spec).
 const K_REALTIME: i32 = 0;
 const K_SAMPLE32: i32 = 0;
-const K_STEREO: u64 = 3;
+const K_STEREO: SpeakerArrangement = 3;
+/// kSpeakerM: one center speaker.
+const K_MONO: SpeakerArrangement = 1 << 19;
+/// BusTypes::kMain.
+const K_MAIN_BUS: i32 = 0;
 const K_AUDIO: i32 = 0;
 const K_INPUT: i32 = 0;
 const K_OUTPUT: i32 = 1;
@@ -50,6 +58,100 @@ const T_FALSE: u8 = 0;
 const TRANSPORT_BPM: f64 = 120.0;
 /// kPlaying, kProjectTimeMusicValid, kTempoValid, kTimeSigValid, kContTimeValid.
 const TRANSPORT_FLAGS: u32 = 2 | 512 | 1024 | 8192 | 131_072;
+
+/// The channel layout a plugin agreed to at load time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    /// Channels of the main input bus: 1 or 2.
+    pub inputs: usize,
+    /// Channels of the main output bus: 1 or 2.
+    pub outputs: usize,
+    /// All audio input buses, the main one included.
+    pub input_buses: usize,
+    /// All audio output buses, the main one included.
+    pub output_buses: usize,
+}
+
+impl Layout {
+    pub fn stereo_in(&self) -> bool {
+        self.inputs == 2
+    }
+
+    pub fn stereo_out(&self) -> bool {
+        self.outputs == 2
+    }
+
+    /// The layout in words, for example "Stereo in, mono out".
+    pub fn describe(&self) -> String {
+        let word = |c: usize| if c == 2 { "stereo" } else { "mono" };
+        let mut text = format!("{} in, {} out", word(self.inputs), word(self.outputs));
+        text[..1].make_ascii_uppercase();
+        text
+    }
+}
+
+/// The buffers of every audio bus in one direction. All of it is made at load
+/// time, so the process call does not allocate. `buses` points into `ptrs`,
+/// and `ptrs` points into `bufs`; the inner vectors never grow, so the
+/// pointers stay valid when the struct moves.
+struct BusSet {
+    bufs: Vec<Vec<f32>>,
+    /// Kept only so the pointer lists live as long as `buses`.
+    _ptrs: Vec<Vec<*mut f32>>,
+    buses: Vec<AudioBusBuffers>,
+    /// Index in `bufs` of the first channel of the main bus.
+    main_first: usize,
+    main_channels: usize,
+}
+
+impl BusSet {
+    /// `channels` holds the channel count of each bus, as its arrangement
+    /// says. Every channel gets a buffer, also on an inactive bus, so a
+    /// plugin that reads or writes one anyway touches valid memory.
+    fn new(channels: &[usize], main: usize, max_block: usize) -> Self {
+        let mut bufs: Vec<Vec<f32>> = Vec::new();
+        let mut main_first = 0;
+        for (bus, &count) in channels.iter().enumerate() {
+            if bus == main {
+                main_first = bufs.len();
+            }
+            for _ in 0..count {
+                bufs.push(vec![0.0; max_block]);
+            }
+        }
+        let mut ptrs: Vec<Vec<*mut f32>> = Vec::with_capacity(channels.len());
+        let mut next = 0;
+        for &count in channels {
+            let mut list = Vec::with_capacity(count.max(1));
+            for _ in 0..count {
+                list.push(bufs[next].as_mut_ptr());
+                next += 1;
+            }
+            ptrs.push(list);
+        }
+        let buses = ptrs
+            .iter_mut()
+            .zip(channels)
+            .map(|(list, &count)| AudioBusBuffers {
+                numChannels: count as i32,
+                silenceFlags: 0,
+                __field0: AudioBusBuffers__type0 { channelBuffers32: list.as_mut_ptr() },
+            })
+            .collect();
+        Self { bufs, _ptrs: ptrs, buses, main_first, main_channels: channels[main] }
+    }
+
+    fn main_channel(&mut self, ch: usize) -> &mut [f32] {
+        &mut self.bufs[self.main_first + ch]
+    }
+
+    /// Clear the flags a plugin set in the last block.
+    fn reset_flags(&mut self) {
+        for bus in &mut self.buses {
+            bus.silenceFlags = 0;
+        }
+    }
+}
 
 /// The processor half - runs on the audio thread.
 pub struct PluginInstance {
@@ -69,10 +171,9 @@ pub struct PluginInstance {
     sample_rate: f64,
     /// Samples processed so far: the clock of the transport plugins see.
     samples_done: i64,
-    in_l: Vec<f32>,
-    in_r: Vec<f32>,
-    out_l: Vec<f32>,
-    out_r: Vec<f32>,
+    layout: Layout,
+    inputs: BusSet,
+    outputs: BusSet,
 }
 
 // VST3 process objects are plain vtable objects, not OLE-apartment-bound.
@@ -100,34 +201,92 @@ impl PluginInstance {
         self.pending.push((id, value.clamp(0.0, 1.0)));
     }
 
-    /// Process a mono block in place. On any failure, passes input through.
-    pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
-        let n = input.len().min(self.max_block);
-        let Some(processor) = self.processor.as_ref() else {
-            output.copy_from_slice(input);
-            return;
-        };
+    /// The channel layout the plugin agreed to.
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
 
-        self.in_l[..n].copy_from_slice(&input[..n]);
-        self.in_r[..n].copy_from_slice(&input[..n]);
+    /// Process a mono block. For a plugin with a stereo output, the result is
+    /// the mean of its left and right output. On any failure, passes input
+    /// through.
+    pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
+        let n = input.len().min(self.max_block).min(output.len());
+        let ok = self.processor.is_some() && {
+            self.load_input(input, input, n);
+            self.run(n)
+        };
+        if ok {
+            if self.outputs.main_channels == 2 {
+                let (l, r) = (&self.outputs.bufs[self.outputs.main_first], &self.outputs.bufs[self.outputs.main_first + 1]);
+                for ((o, a), b) in output[..n].iter_mut().zip(&l[..n]).zip(&r[..n]) {
+                    *o = 0.5 * (a + b);
+                }
+            } else {
+                output[..n].copy_from_slice(&self.outputs.bufs[self.outputs.main_first][..n]);
+            }
+        } else {
+            output[..n].copy_from_slice(&input[..n]);
+        }
+        let rest = output.len().min(input.len());
+        if rest > n {
+            output[n..rest].copy_from_slice(&input[n..rest]);
+        }
+    }
+
+    /// Process a stereo block. A plugin with a mono input gets the mean of
+    /// left and right; a plugin with a mono output sends it to both sides.
+    /// On any failure, passes the input through. All four slices have the
+    /// same length.
+    pub fn process_stereo(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+        let len = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        let n = len.min(self.max_block);
+        let ok = self.processor.is_some() && {
+            self.load_input(in_l, in_r, n);
+            self.run(n)
+        };
+        if ok {
+            let first = self.outputs.main_first;
+            let right = if self.outputs.main_channels == 2 { first + 1 } else { first };
+            out_l[..n].copy_from_slice(&self.outputs.bufs[first][..n]);
+            out_r[..n].copy_from_slice(&self.outputs.bufs[right][..n]);
+        } else {
+            out_l[..n].copy_from_slice(&in_l[..n]);
+            out_r[..n].copy_from_slice(&in_r[..n]);
+        }
+        if len > n {
+            out_l[n..len].copy_from_slice(&in_l[n..len]);
+            out_r[n..len].copy_from_slice(&in_r[n..len]);
+        }
+    }
+
+    /// Fill the main input bus: two channels as they are, or one channel
+    /// with the mean of both.
+    fn load_input(&mut self, in_l: &[f32], in_r: &[f32], n: usize) {
+        if self.inputs.main_channels == 2 {
+            self.inputs.main_channel(0)[..n].copy_from_slice(&in_l[..n]);
+            self.inputs.main_channel(1)[..n].copy_from_slice(&in_r[..n]);
+        } else {
+            for ((m, l), r) in self.inputs.main_channel(0)[..n].iter_mut().zip(&in_l[..n]).zip(&in_r[..n]) {
+                *m = 0.5 * (l + r);
+            }
+        }
+    }
+
+    /// Run the plugin over the first `n` samples of the bus buffers. Returns
+    /// false if the plugin is gone or reports an error.
+    fn run(&mut self, n: usize) -> bool {
+        let Some(processor) = self.processor.as_ref() else {
+            return false;
+        };
+        self.inputs.reset_flags();
+        self.outputs.reset_flags();
 
         let changes = param_changes::build(&self.pending);
         let in_changes = changes.as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null_mut());
 
-        // SAFETY: pointers reference our buffers, valid for the call's duration.
+        // SAFETY: the bus structs point at our own buffers, made at load time
+        // for the plugin's bus arrangement; all of it lives for the call.
         let ok = unsafe {
-            let mut in_ptrs = [self.in_l.as_mut_ptr(), self.in_r.as_mut_ptr()];
-            let mut out_ptrs = [self.out_l.as_mut_ptr(), self.out_r.as_mut_ptr()];
-            let mut in_bus = AudioBusBuffers {
-                numChannels: 2,
-                silenceFlags: 0,
-                __field0: AudioBusBuffers__type0 { channelBuffers32: in_ptrs.as_mut_ptr() },
-            };
-            let mut out_bus = AudioBusBuffers {
-                numChannels: 2,
-                silenceFlags: 0,
-                __field0: AudioBusBuffers__type0 { channelBuffers32: out_ptrs.as_mut_ptr() },
-            };
             // A voice chain has no song, but plugins that follow the host
             // tempo (delays, LFOs) need a transport to follow. They get one
             // that always plays at 120 BPM in 4/4.
@@ -144,10 +303,10 @@ impl PluginInstance {
                 processMode: K_REALTIME,
                 symbolicSampleSize: K_SAMPLE32,
                 numSamples: n as i32,
-                numInputs: 1,
-                numOutputs: 1,
-                inputs: &mut in_bus,
-                outputs: &mut out_bus,
+                numInputs: self.inputs.buses.len() as i32,
+                numOutputs: self.outputs.buses.len() as i32,
+                inputs: self.inputs.buses.as_mut_ptr(),
+                outputs: self.outputs.buses.as_mut_ptr(),
                 inputParameterChanges: in_changes,
                 outputParameterChanges: ptr::null_mut(),
                 inputEvents: ptr::null_mut(),
@@ -160,15 +319,7 @@ impl PluginInstance {
 
         self.pending.clear();
         drop(changes);
-
-        if ok {
-            output[..n].copy_from_slice(&self.out_l[..n]);
-        } else {
-            output[..n].copy_from_slice(&input[..n]);
-        }
-        if output.len() > n {
-            output[n..].copy_from_slice(&input[n..]);
-        }
+        ok
     }
 }
 
@@ -237,11 +388,13 @@ unsafe fn build(
     component.initialize(host_ptr);
 
     let processor = component.cast::<IAudioProcessor>().ok_or_else(|| anyhow!("no IAudioProcessor"))?;
-    let mut ins = [K_STEREO];
-    let mut outs = [K_STEREO];
-    processor.setBusArrangements(ins.as_mut_ptr(), 1, outs.as_mut_ptr(), 1);
-    component.activateBus(K_AUDIO, K_INPUT, 0, T_TRUE);
-    component.activateBus(K_AUDIO, K_OUTPUT, 0, T_TRUE);
+    let (layout, in_channels, out_channels, main_in, main_out) = negotiate_buses(&component, &processor)?;
+    for (dir, count, main) in [(K_INPUT, in_channels.len(), main_in), (K_OUTPUT, out_channels.len(), main_out)] {
+        for bus in 0..count {
+            let on = if bus == main { T_TRUE } else { T_FALSE };
+            component.activateBus(K_AUDIO, dir, bus as i32, on);
+        }
+    }
     let mut setup = ProcessSetup {
         processMode: K_REALTIME,
         symbolicSampleSize: K_SAMPLE32,
@@ -309,14 +462,90 @@ unsafe fn build(
         max_block,
         sample_rate,
         samples_done: 0,
-        in_l: vec![0.0; max_block],
-        in_r: vec![0.0; max_block],
-        out_l: vec![0.0; max_block],
-        out_r: vec![0.0; max_block],
+        layout,
+        inputs: BusSet::new(&in_channels, main_in, max_block),
+        outputs: BusSet::new(&out_channels, main_out, max_block),
     };
     let editor_half = PluginEditor::new(module, host_context, controller, separate, handler, edits, params, name, state_source, link);
 
     Ok((processor_half, editor_half))
+}
+
+/// The audio buses of a plugin in one direction: the index of the main bus,
+/// and how many there are.
+unsafe fn audio_buses(component: &ComPtr<IComponent>, dir: i32) -> (Option<usize>, usize) {
+    let count = component.getBusCount(K_AUDIO, dir).max(0) as usize;
+    let mut main = None;
+    for i in 0..count {
+        let mut info: BusInfo = std::mem::zeroed();
+        if component.getBusInfo(K_AUDIO, dir, i as i32, &mut info) == kResultOk && info.busType == K_MAIN_BUS {
+            main = Some(i);
+            break;
+        }
+    }
+    // A plugin that marks no bus as main uses the first one.
+    (main.or(if count > 0 { Some(0) } else { None }), count)
+}
+
+/// The channel count of each bus, as the plugin's current arrangement says.
+unsafe fn arrangements(processor: &ComPtr<IAudioProcessor>, dir: i32, count: usize) -> Vec<SpeakerArrangement> {
+    (0..count)
+        .map(|i| {
+            let mut arr: SpeakerArrangement = 0;
+            if processor.getBusArrangement(dir, i as i32, &mut arr) == kResultOk {
+                arr
+            } else {
+                0
+            }
+        })
+        .collect()
+}
+
+fn channel_count(arr: SpeakerArrangement) -> usize {
+    arr.count_ones() as usize
+}
+
+/// Agree on a mono or stereo main input and output with the plugin. Tries
+/// stereo in and out first, then the other mono and stereo pairs, and then
+/// reads back what the plugin really has. Other buses keep the arrangement
+/// the plugin gives them. Returns the layout, the channel count of every
+/// input and output bus, and the main bus indices.
+#[allow(clippy::type_complexity)]
+unsafe fn negotiate_buses(
+    component: &ComPtr<IComponent>,
+    processor: &ComPtr<IAudioProcessor>,
+) -> Result<(Layout, Vec<usize>, Vec<usize>, usize, usize)> {
+    let (main_in, in_count) = audio_buses(component, K_INPUT);
+    let (main_out, out_count) = audio_buses(component, K_OUTPUT);
+    let main_in = main_in.ok_or_else(|| anyhow!("the plugin has no audio input, so it is not an effect"))?;
+    let main_out = main_out.ok_or_else(|| anyhow!("the plugin has no audio output"))?;
+
+    let mut ins = arrangements(processor, K_INPUT, in_count);
+    let mut outs = arrangements(processor, K_OUTPUT, out_count);
+    for (want_in, want_out) in [(K_STEREO, K_STEREO), (K_MONO, K_STEREO), (K_MONO, K_MONO), (K_STEREO, K_MONO)] {
+        ins[main_in] = want_in;
+        outs[main_out] = want_out;
+        if processor.setBusArrangements(ins.as_mut_ptr(), in_count as i32, outs.as_mut_ptr(), out_count as i32)
+            == kResultOk
+        {
+            break;
+        }
+        // A plugin that refuses can still have changed its buses; start the
+        // next try from what it has now.
+        ins = arrangements(processor, K_INPUT, in_count);
+        outs = arrangements(processor, K_OUTPUT, out_count);
+    }
+
+    // What the plugin really has now.
+    let in_channels: Vec<usize> = arrangements(processor, K_INPUT, in_count).into_iter().map(channel_count).collect();
+    let out_channels: Vec<usize> =
+        arrangements(processor, K_OUTPUT, out_count).into_iter().map(channel_count).collect();
+    let (inputs, outputs) = (in_channels[main_in], out_channels[main_out]);
+    if !(1..=2).contains(&inputs) || !(1..=2).contains(&outputs) {
+        bail!("the plugin wants {inputs} input and {outputs} output channels; only mono and stereo work");
+    }
+    let layout = Layout { inputs, outputs, input_buses: in_count, output_buses: out_count };
+    Ok((layout, in_channels, out_channels, main_in, main_out))
 }
 
 unsafe fn acquire_controller(

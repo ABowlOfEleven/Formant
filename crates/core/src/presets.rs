@@ -577,14 +577,16 @@ mod tests {
                 name: "EQ".into(),
                 params: vec![(42, 0.75), (7, 0.1)],
                 state: crate::graph::Vst3State { component: "00ff10".into(), controller: String::new() },
+                mono: true,
             },
             [0.0, 0.0],
         );
         let back = Preset::from_ron(&Preset::new("t", g).to_ron().unwrap()).unwrap();
         match &back.graph.node(id).unwrap().params {
-            NodeParams::Vst3 { params, state, .. } => {
+            NodeParams::Vst3 { params, state, mono, .. } => {
                 assert_eq!(params, &vec![(42, 0.75), (7, 0.1)]);
                 assert_eq!(state.component, "00ff10");
+                assert!(*mono);
             }
             other => panic!("wrong node: {other:?}"),
         }
@@ -596,7 +598,8 @@ mod tests {
         let text = "(name: \"old\", graph: (nodes: [(id: 1, params: Vst3(binary: \"C:/Plugins/EQ.vst3\", name: \"EQ\", params: [(42, 0.75)]), bypass: false, pos: (0.0, 0.0))]))";
         let preset = Preset::from_ron(text).unwrap();
         match &preset.graph.nodes[0].params {
-            crate::graph::NodeParams::Vst3 { params, state, .. } => {
+            crate::graph::NodeParams::Vst3 { params, state, mono, .. } => {
+                assert!(!*mono, "an old preset has no mono setting");
                 assert_eq!(params, &vec![(42, 0.75)]);
                 assert!(state.is_empty());
             }

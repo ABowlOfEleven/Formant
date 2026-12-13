@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use formant_core::{AudioEffect, SAMPLE_RATE};
-use formant_vst3::{PluginEditor, PluginInstance, PluginState};
+use formant_vst3::{Layout, PluginEditor, PluginInstance, PluginState};
 
 /// Generous upper bound on a WASAPI shared-mode block (samples). The plugin is
 /// set up for this max; larger blocks (rare) pass the tail through.
@@ -26,6 +26,11 @@ impl VstEffect {
         let (instance, editor) = PluginInstance::load(binary, Some(class), MAX_BLOCK, SAMPLE_RATE as f64, state)?;
         Ok((Self { instance }, editor))
     }
+
+    /// The channel layout the plugin agreed to at load time.
+    pub fn layout(&self) -> Layout {
+        self.instance.layout()
+    }
 }
 
 impl AudioEffect for VstEffect {
@@ -35,5 +40,15 @@ impl AudioEffect for VstEffect {
 
     fn set_param(&mut self, id: u32, value: f64) {
         self.instance.set_param(id, value);
+    }
+
+    fn process_stereo(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        self.instance.process_stereo(in_l, in_r, out_l, out_r);
+    }
+
+    fn stereo_out(&self) -> bool {
+        self.instance.layout().stereo_out()
     }
 }

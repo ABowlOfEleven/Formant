@@ -56,6 +56,9 @@ pub struct FormantApp {
     installed_vsts: HashSet<NodeId>,
     node_params: HashMap<NodeId, Vec<VstParam>>,
     editors: HashMap<NodeId, formant_vst3::PluginEditor>,
+    /// The channel layout of each loaded plugin. A node is missing here until
+    /// its plugin has loaded.
+    vst_layouts: HashMap<NodeId, formant_vst3::Layout>,
     // Tray + session.
     tray: Option<crate::tray::Tray>,
     quitting: bool,
@@ -145,6 +148,7 @@ impl FormantApp {
             installed_vsts: HashSet::new(),
             node_params: HashMap::new(),
             editors: HashMap::new(),
+            vst_layouts: HashMap::new(),
             tray: crate::tray::build(),
             quitting: false,
             session_dirty: false,
@@ -221,6 +225,7 @@ impl FormantApp {
             self.engine.remove_effect(id);
             self.installed_vsts.remove(&id);
             self.node_params.remove(&id);
+            self.vst_layouts.remove(&id);
             self.editors.remove(&id); // drops the editor -> closes its window
         }
 
@@ -256,6 +261,7 @@ impl FormantApp {
                         })
                         .collect();
                     self.node_params.insert(id, params);
+                    self.vst_layouts.insert(id, eff.layout());
                     self.engine.install_effect(id, Box::new(eff));
                     // Re-apply persisted values to both controller and processor.
                     for &(pid, val) in &stored {
@@ -280,6 +286,7 @@ impl FormantApp {
             self.engine.remove_effect(id);
         }
         self.node_params.clear();
+        self.vst_layouts.clear();
         self.editors.clear();
     }
 
@@ -326,11 +333,14 @@ impl FormantApp {
         // The plugins load again after the restart, from their saved state.
         self.capture_vst_states(false);
         self.engine.stop();
-        match Engine::start(&self.config, self.graph.clone()) {
+        // Keep the mic mode, mute and bypass across the restart.
+        let controls = std::sync::Arc::clone(&self.engine.controls);
+        match Engine::start_with(&self.config, self.graph.clone(), Some(controls)) {
             Ok(e) => {
                 self.engine = e;
                 self.last_pushed = self.graph.clone();
                 self.installed_vsts.clear(); // fresh engine: re-install VST nodes
+                self.vst_layouts.clear();
                 self.editors.clear();
                 self.status = "engine restarted with new devices".into();
             }
@@ -1639,15 +1649,31 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
             }
         }
 
+        // Where the signal is stereo, for the width of each plugin node.
+        let widths = self.graph.widths(|id| self.vst_layouts.get(&id).map(|l| l.stereo_out()));
+
         // Nodes.
         for id in &ids {
             let id = *id;
             let &(pos, kind, bypass) = layout.get(&id).unwrap();
             let rect = Rect::from_min_size(pos, ns);
 
+            // A plugin node says how wide its signal is, once the plugin has
+            // loaded.
+            let width_note = match (self.graph.node(id).map(|n| &n.params), self.vst_layouts.get(&id)) {
+                (Some(NodeParams::Vst3 { mono, .. }), Some(l)) => {
+                    let wide_in = widths.get(&id).is_some_and(|w| w.0);
+                    Some(plugin_width_note(*l, *mono, wide_in))
+                }
+                _ => None,
+            };
+            let hover = match &width_note {
+                Some((_, more)) => format!("{}\n\n{more}", kind_help(kind)),
+                None => kind_help(kind).to_string(),
+            };
             let resp = ui
                 .interact(rect, egui::Id::new(("fmt_node", id)), Sense::click_and_drag())
-                .on_hover_text(kind_help(kind));
+                .on_hover_text(hover);
             if resp.dragged() {
                 if let Some(n) = self.graph.node_mut(id) {
                     let d = resp.drag_delta() / zoom; // screen -> world
@@ -1686,7 +1712,7 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
             let sub = if bypass {
                 Some(("bypassed", theme::EMBER))
             } else if kind == NodeKind::Vst3 {
-                Some(("vst3", theme::EMBER))
+                Some((width_note.as_ref().map_or("vst3", |(short, _)| *short), theme::EMBER))
             } else {
                 None
             };
@@ -1857,6 +1883,7 @@ self.graph = Graph::default_chain();
                                     name: name.clone(),
                                     params: Vec::new(),
                                     state: Default::default(),
+                                    mono: false,
                                 },
                                 pos,
                             );
@@ -1899,8 +1926,29 @@ self.graph = Graph::default_chain();
             let accent = node_accent(params.kind());
             if crate::controls::draw(ui, &mut params, accent).is_none() {
             match &mut params {
-                NodeParams::Vst3 { name, params: stored, .. } => {
+                NodeParams::Vst3 { name, params: stored, mono, .. } => {
                     ui.label(RichText::new(name.as_str()).color(theme::MUTED));
+                    // Nothing about the width until the plugin has loaded.
+                    if let Some(layout) = self.vst_layouts.get(&id) {
+                        let extra = layout.input_buses + layout.output_buses - 2;
+                        let more = if extra > 0 {
+                            format!(
+                                "The plugin also has {extra} other bus(es), for example a side-chain input. \
+                                 They stay off."
+                            )
+                        } else {
+                            "The plugin has no other buses.".to_string()
+                        };
+                        ui.label(RichText::new(layout.describe()).small())
+                            .on_hover_text(format!("The channels the plugin agreed to use. {more}"));
+                        if layout.stereo_out() {
+                            ui.checkbox(mono, "Mix output to mono").on_hover_text(
+                                "Mix the left and right output of this plugin into one signal. \
+                                 The effects after it then run one time, not one time for each side, \
+                                 so they use less CPU. You lose the stereo width of this plugin.",
+                            );
+                        }
+                    }
                     if self.editors.contains_key(&id)
                         && ui.button(RichText::new("Open plugin editor").color(theme::CYAN)).on_hover_text("Open the plugin's own window with all its native controls.").clicked()
                     {
@@ -2324,6 +2372,33 @@ fn kind_help(kind: NodeKind) -> &'static str {
 }
 
 /// Plain-language explanation of each mute mode (hover tooltip).
+/// The short width text under a plugin node's title, and a longer
+/// explanation for its hover text.
+fn plugin_width_note(layout: formant_vst3::Layout, mono: bool, wide_in: bool) -> (&'static str, String) {
+    if layout.stereo_out() && mono {
+        return (
+            "vst3 mono (mixed)",
+            "Stereo plugin, output mixed to mono (see the Inspector). The effects after it run one time.".into(),
+        );
+    }
+    if !layout.stereo_in() && wide_in {
+        let short = if layout.stereo_out() { "vst3 stereo, L+R mixed in" } else { "vst3 mono, L+R mixed" };
+        return (
+            short,
+            format!(
+                "{}. The signal before this plugin is stereo, but the plugin has a mono input, \
+                 so the left and right sides are mixed into one before the plugin gets them.",
+                layout.describe()
+            ),
+        );
+    }
+    if layout.stereo_out() {
+        ("vst3 stereo", format!("{}. The effects after it work on both sides.", layout.describe()))
+    } else {
+        ("vst3 mono", format!("{}. Its output goes to both sides.", layout.describe()))
+    }
+}
+
 fn mode_help(mode: MuteMode) -> &'static str {
     match mode {
         MuteMode::Vad => "Open the mic automatically when you talk, using AI voice detection. Hands-free.",
