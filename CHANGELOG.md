@@ -8,7 +8,16 @@ Changelog. The project uses semantic versioning.
 ### Added
 
 - Node editor: the Delete key removes the selected node, and a right-click on
-  a node gives a menu to bypass it, remove its input wires or delete it.
+  a node gives a menu. The menu can bypass or solo the node, open a plugin
+  editor, duplicate the node, insert an effect after it, split the left and
+  right sides after it, remove its input or output wires, and delete it with
+  or without joining the nodes around it.
+- Node editor: Ctrl+D duplicates the selected node. A right-click on the empty
+  canvas adds a node at that spot.
+- Two new nodes: **Take L/R** keeps one side of the signal, and **Pan** moves
+  the signal to the left or the right. With them you can give the left and the
+  right side their own effects. This is optional: a normal chain does not
+  change.
 - VST3 plugins get a host transport that plays at 120 BPM, for plugins that
   follow the host tempo.
 - Stereo VST3 plugins: a plugin with a stereo output now makes the signal

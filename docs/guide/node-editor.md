@@ -13,10 +13,31 @@ the right. A node that has no path to the Output is not heard.
 
 ## Nodes
 
-- **Add a node:** click its name under **Add node** in the Inspector.
+- **Add a node:** click its name under **Add node** in the Inspector. Or
+  right-click the empty canvas and pick **Add node here**. The node goes where
+  you clicked.
 - **Remove a node:** select it and press Delete, or click **Delete node**.
-- **Use the node menu:** right-click a node to bypass it, remove its input
-  wires or delete it.
+- **Copy a node:** select it and press Ctrl+D. The copy has the same settings
+  and no wires. A copy of a VST3 node starts with the same plugin settings.
+
+### The node menu
+
+Right-click a node to open its menu. It shows only the items that apply to
+that node.
+
+- **Bypass** or **Enable**, and **Solo** or **Unsolo**.
+- **Open plugin editor**, for a VST3 node.
+- **Duplicate:** the same as Ctrl+D.
+- **Insert after:** pick an effect. Formant puts it on every wire that leaves
+  this node. If no wire leaves the node, the new node is connected after it.
+- **Split L / R after this node:** see
+  [Split left and right](#split-left-and-right).
+- **Remove input wires** and **Remove output wires**.
+- **Delete, keep the chain connected:** removes the node and connects the
+  nodes before it to the nodes after it.
+- **Delete node:** removes the node and its wires.
+
+You can undo each item in the menu with Ctrl+Z.
 - **Undo and redo:** the two buttons, or Ctrl+Z and Ctrl+Y.
 - **Reset to default chain** replaces the chain with the Standard Vocal chain.
 
@@ -44,6 +65,27 @@ This is how to build parallel compression:
 5. To set the balance, put a **Gain** node in a path.
 
 Load the **Parallel Vibe** preset to see a finished example with three paths.
+
+## Split left and right
+
+This is optional. A normal chain is one path, and you do not need it.
+
+The signal has a left and a right side. They are the same until a stereo
+effect makes them different. To give each side its own effects, right-click
+a node and pick **Split L / R after this node**. Formant adds these nodes after
+it:
+
+- **Take L**, then a **Pan** set fully left (-1).
+- **Take R**, then a **Pan** set fully right (+1).
+- A **Mix** that joins the two paths. The wires that left the node now leave
+  the Mix.
+
+With no other nodes in the two paths, the sound does not change. Put effects
+between a Take node and its Pan to change one side only. Each Take node makes
+its path mono, so the effects in it run one time.
+
+You can also build the split yourself from **Take L/R**, **Pan** and **Mix**
+nodes. See [Effects](effects.md#take-lr).
 
 ## The Inspector
 

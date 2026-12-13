@@ -187,3 +187,19 @@ right. A VST3 plugin stays mono.
 
 Adds all its inputs together. Use it to join parallel paths. It has one
 control, **output**. See [The node editor](node-editor.md).
+
+### Take L/R
+
+Keeps one side of the signal, **Left** or **Right**, and sends it to both
+sides. The signal after it is mono, so the effects after it run one time. The
+node shows as **Take L** or **Take R**. It has one control, **side**.
+
+### Pan
+
+Moves the signal to the left or the right. It has one control, **pan**, from
+-1 (left only) to +1 (right only). At 0 it changes nothing. At -1 the right
+side is silent, and at +1 the left side is silent. Between them, the far side
+gets quieter. The text under the node shows the setting, for example `L 50%`.
+
+Take L/R and Pan let you give each side its own effects. See
+[Split left and right](node-editor.md#split-left-and-right).

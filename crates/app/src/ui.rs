@@ -1550,6 +1550,8 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
             let typing = ui.memory(|m| m.focused().is_some());
             if !typing && ui.input(|i| i.key_pressed(egui::Key::Delete)) {
                 self.delete_node(id);
+            } else if !typing && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D)) {
+                self.graph_step(|app| app.duplicate_node(id));
             }
         }
 
@@ -1578,6 +1580,30 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
         let ns = NODE_SIZE * zoom;
         let origin = canvas.min.to_vec2() + self.pan;
         let to_screen = |p: [f32; 2]| Pos2::new(origin.x + p[0] * zoom, origin.y + p[1] * zoom);
+
+        // Right-click on the empty canvas: add a node where the click was.
+        // The spot is kept while the menu is open, in world coordinates.
+        let menu_pos_id = egui::Id::new("fmt_canvas_menu_pos");
+        if bg.secondary_clicked() {
+            if let Some(p) = bg.interact_pointer_pos() {
+                let world = (p - origin) / zoom;
+                ui.data_mut(|d| d.insert_temp(menu_pos_id, [world.x, world.y]));
+            }
+        }
+        bg.context_menu(|ui| {
+            let pos = ui.data(|d| d.get_temp::<[f32; 2]>(menu_pos_id)).unwrap_or_else(|| self.new_node_pos());
+            ui.menu_button("Add node here", |ui| {
+                for kind in NodeKind::EFFECTS {
+                    if ui.button(kind.label()).on_hover_text(kind_help(kind)).clicked() {
+                        self.graph_step(|app| {
+                            let id = app.graph.add_node(kind.default_params(), pos);
+                            app.selected = Some(id);
+                        });
+                        ui.close();
+                    }
+                }
+            });
+        });
 
         // Glowing dot grid (pans + scales with the canvas).
         let step = (28.0 * zoom).max(16.0);
@@ -1684,23 +1710,7 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
             if resp.clicked() || resp.drag_started() {
                 self.selected = Some(id);
             }
-            resp.context_menu(|ui| {
-                self.selected = Some(id);
-                if ui.button(if bypass { "Enable" } else { "Bypass" }).clicked() {
-                    if let Some(n) = self.graph.node_mut(id) {
-                        n.bypass = !bypass;
-                    }
-                    ui.close();
-                }
-                if self.graph.connections.iter().any(|c| c.to == id) && ui.button("Remove input wires").clicked() {
-                    self.graph.disconnect_into(id);
-                    ui.close();
-                }
-                if !matches!(kind, NodeKind::Input | NodeKind::Output) && ui.button(RichText::new("Delete node").color(theme::EMBER)).clicked() {
-                    self.delete_node(id);
-                    ui.close();
-                }
-            });
+            resp.context_menu(|ui| self.node_menu(ui, id, kind, bypass));
 
             let selected = self.selected == Some(id);
             let accent = node_accent(kind);
@@ -1710,9 +1720,11 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
             let label = labels.get(&id).cloned().unwrap_or_else(|| kind.label().to_string());
             hw::silk_text(&painter, rect.min + Vec2::new(13.0 * zoom, 16.0 * zoom), Align2::LEFT_TOP, &label, 15.0 * zoom, title_col);
             let sub = if bypass {
-                Some(("bypassed", theme::EMBER))
+                Some(("bypassed".to_string(), theme::EMBER))
             } else if kind == NodeKind::Vst3 {
-                Some((width_note.as_ref().map_or("vst3", |(short, _)| *short), theme::EMBER))
+                Some((width_note.as_ref().map_or("vst3", |(short, _)| *short).to_string(), theme::EMBER))
+            } else if let Some(NodeParams::Pan { pan }) = self.graph.node(id).map(|n| &n.params) {
+                Some((pan_readout(*pan), theme::MUTED))
             } else {
                 None
             };
@@ -1766,7 +1778,13 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
     /// view, moved down and right until it is not on top of another node.
     fn new_node_pos(&self) -> [f32; 2] {
         let centre = (self.canvas_size * 0.5 - self.pan) / self.zoom - NODE_SIZE * 0.5;
-        let mut pos = [centre.x, centre.y];
+        self.free_spot([centre.x, centre.y])
+    }
+
+    /// The first spot from `start`, down and to the right, that is not on top
+    /// of another node.
+    fn free_spot(&self, start: [f32; 2]) -> [f32; 2] {
+        let mut pos = start;
         // Each try is one row lower and a little to the right, so a run of
         // new nodes makes a column in which each title can be read.
         for _ in 0..40 {
@@ -1790,6 +1808,148 @@ let preset = Preset::new(self.new_preset_name.trim(), self.graph.clone());
         if !fixed {
             self.graph.remove_node(id);
             self.selected = None;
+        }
+    }
+
+    /// Make one graph edit its own undo step, apart from the edits before it.
+    fn graph_step(&mut self, edit: impl FnOnce(&mut Self)) {
+        self.commit_edit_if_pending();
+        edit(self);
+        self.commit_edit_if_pending();
+    }
+
+    /// Add a copy of a node and select it. A plugin node first gets the
+    /// current state of its plugin, so the copy starts with the same settings.
+    fn duplicate_node(&mut self, id: NodeId) {
+        if self.graph.kind_of(id) == Some(NodeKind::Vst3) {
+            self.capture_vst_states(false);
+        }
+        // Clear of the other nodes, found before the copy is there.
+        let pos = self.graph.node(id).map(|n| self.free_spot([n.pos[0] + 30.0, n.pos[1] + 30.0]));
+        match self.graph.duplicate_node(id) {
+            Some(copy) => {
+                if let (Some(pos), Some(n)) = (pos, self.graph.node_mut(copy)) {
+                    n.pos = pos;
+                }
+                self.selected = Some(copy);
+            }
+            None if self.graph.nodes.len() >= formant_core::graph::MAX_NODES => {
+                self.status = "the graph is full".into();
+            }
+            None => {}
+        }
+    }
+
+    /// Add a node of `kind` on the wires that leave `id`, and select it.
+    fn insert_node_after(&mut self, id: NodeId, kind: NodeKind) {
+        let Some(n) = self.graph.node(id) else { return };
+        let pos = self.free_spot([n.pos[0] + 40.0, n.pos[1] + NODE_SIZE.y + 24.0]);
+        match self.graph.insert_after(id, kind.default_params(), pos) {
+            Some(new) => self.selected = Some(new),
+            None => self.status = "cannot add a node there".into(),
+        }
+    }
+
+    /// The right-click menu of a node. Each entry is one undo step.
+    fn node_menu(&mut self, ui: &mut egui::Ui, id: NodeId, kind: NodeKind, bypass: bool) {
+        self.selected = Some(id);
+        let fixed = matches!(kind, NodeKind::Input | NodeKind::Output);
+        let is_output = kind == NodeKind::Output;
+        let solo = self.graph.node(id).is_some_and(|n| n.solo);
+        let has_in = self.graph.connections.iter().any(|c| c.to == id);
+        let has_out = self.graph.connections.iter().any(|c| c.from == id);
+
+        if ui.button(if bypass { "Enable" } else { "Bypass" }).clicked() {
+            self.graph_step(|app| {
+                if let Some(n) = app.graph.node_mut(id) {
+                    n.bypass = !bypass;
+                }
+            });
+            ui.close();
+        }
+        if !is_output
+            && ui
+                .button(if solo { "Unsolo" } else { "Solo" })
+                .on_hover_text("Hear only this node's output, to audition it in isolation.")
+                .clicked()
+        {
+            self.graph_step(|app| app.graph.set_solo(id, !solo));
+            ui.close();
+        }
+        if kind == NodeKind::Vst3 && self.editors.contains_key(&id) && ui.button("Open plugin editor").clicked() {
+            if let Some(ed) = self.editors.get_mut(&id) {
+                if let Err(e) = ed.open() {
+                    self.status = format!("editor: {e}");
+                }
+            }
+            ui.close();
+        }
+
+        if !is_output {
+            ui.separator();
+            if !fixed && ui.button("Duplicate").on_hover_text("Add a copy of this node with the same settings (Ctrl+D).").clicked() {
+                self.graph_step(|app| app.duplicate_node(id));
+                ui.close();
+            }
+            ui.menu_button("Insert after", |ui| {
+                for k in NodeKind::EFFECTS {
+                    if ui.button(k.label()).on_hover_text(kind_help(k)).clicked() {
+                        self.graph_step(|app| app.insert_node_after(id, k));
+                        ui.close();
+                    }
+                }
+            });
+            if ui
+                .button("Split L / R after this node")
+                .on_hover_text(
+                    "Optional. Send the left and the right side of the signal down two separate branches, \
+                     so each side can have its own effects. This adds Take L and Take R, a Pan for each side \
+                     and a Mix that puts them back together. With nothing added between them, the sound does \
+                     not change. A normal chain does not need this.",
+                )
+                .clicked()
+            {
+                self.graph_step(|app| {
+                    if app.graph.split_lr_after(id).is_none() {
+                        app.status = "the graph is full".into();
+                    }
+                });
+                ui.close();
+            }
+        }
+
+        if has_in || has_out {
+            ui.separator();
+            if has_in && ui.button("Remove input wires").clicked() {
+                self.graph_step(|app| app.graph.disconnect_into(id));
+                ui.close();
+            }
+            if has_out && ui.button("Remove output wires").clicked() {
+                self.graph_step(|app| app.graph.disconnect_from(id));
+                ui.close();
+            }
+        }
+
+        if !fixed {
+            ui.separator();
+            if ui
+                .button("Delete, keep the chain connected")
+                .on_hover_text("Remove this node and wire the nodes before it to the nodes after it.")
+                .clicked()
+            {
+                self.graph_step(|app| {
+                    if app.graph.remove_node_joined(id) {
+                        app.selected = None;
+                    } else {
+                        app.status = "too many wires to join".into();
+                    }
+                });
+                ui.close();
+            }
+            if ui.button(RichText::new("Delete node").color(theme::EMBER)).clicked() {
+                self.graph_step(|app| app.delete_node(id));
+                ui.close();
+            }
         }
     }
 
@@ -2002,6 +2162,9 @@ self.graph = Graph::default_chain();
                     }
                     _ => {}
                 }
+            }
+            if let NodeParams::Pan { pan } = &params {
+                ui.label(RichText::new(pan_readout(*pan)).color(theme::EMBER));
             }
 
             let kind = params.kind();
@@ -2368,6 +2531,8 @@ fn kind_help(kind: NodeKind) -> &'static str {
         NodeKind::Vst3 => "A third-party VST3 plugin added to your chain. Open its editor for its own controls.",
         NodeKind::StereoReverb => "A reverb with a different tail on the left and the right, so the space sounds wide around your voice. Put it near the end of the chain: the effects after it run one time for each side.",
         NodeKind::StereoChorus => "A chorus that wobbles out of step on the left and the right, so your voice spreads across both sides. Put it near the end of the chain: the effects after it run one time for each side.",
+        NodeKind::TakeSide => "Keeps the left or the right side of the signal and sends it to both sides. The signal after it is mono. Use it to give each side its own effects: right-click a node and pick Split L / R.",
+        NodeKind::Pan => "Moves the signal to the left or the right. In the centre it changes nothing. Fully left makes the right side silent, fully right makes the left side silent.",
     }
 }
 
@@ -2413,7 +2578,7 @@ fn node_accent(kind: NodeKind) -> Color32 {
     match kind {
         NodeKind::Input | NodeKind::Output => theme::MUTED,
         NodeKind::Vst3 => theme::EMBER,
-        NodeKind::Mix => theme::GOOD,
+        NodeKind::Mix | NodeKind::TakeSide | NodeKind::Pan => theme::GOOD,
         _ => theme::CYAN,
     }
 }
@@ -2431,7 +2596,20 @@ fn upsert_param(stored: &mut Vec<(u32, f64)>, id: u32, value: f64) {
 fn node_label(params: &NodeParams) -> String {
     match params {
         NodeParams::Vst3 { name, .. } => name.clone(),
+        NodeParams::TakeSide { side: formant_core::graph::Side::Left } => "Take L".into(),
+        NodeParams::TakeSide { side: formant_core::graph::Side::Right } => "Take R".into(),
         other => other.kind().label().to_string(),
+    }
+}
+
+/// Where a Pan node puts the signal, in words.
+fn pan_readout(pan: f32) -> String {
+    if pan.abs() < 0.005 {
+        "centre".into()
+    } else if pan < 0.0 {
+        format!("L {:.0}%", -pan * 100.0)
+    } else {
+        format!("R {:.0}%", pan * 100.0)
     }
 }
 

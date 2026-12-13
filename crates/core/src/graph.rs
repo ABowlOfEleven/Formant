@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::dsp::{
     Autotune, Chorus, Compressor, DeEsser, Delay, Denoise, Eq, Gate, HighPass, Limiter,
-    PitchShifter, Reverb, Saturator, Scale, SmoothedGain, StereoReverb,
+    PitchShifter, Reverb, Saturator, Scale, Smoothed, SmoothedGain, StereoReverb,
 };
+use crate::dsp::smooth::GLIDE_MS;
 use crate::dsp::compressor::{Character, CompressorSettings, Detector};
 use crate::dsp::deesser::{DeEsserSettings, DeessDetection, DeessMode};
 use crate::dsp::eq::EqSettings;
@@ -310,11 +311,41 @@ pub enum NodeKind {
     StereoReverb,
     /// A chorus that wobbles out of step on the left and the right.
     StereoChorus,
+    /// Keeps one side of its input and sends it to both sides.
+    TakeSide,
+    /// Moves the signal to the left or the right (balance).
+    Pan,
+}
+
+/// The side a [`NodeKind::TakeSide`] node keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Side {
+    #[default]
+    Left,
+    Right,
+}
+
+impl Side {
+    pub const ALL: [Side; 2] = [Side::Left, Side::Right];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Side::Left => "Left",
+            Side::Right => "Right",
+        }
+    }
+}
+
+/// The left and right gains of a Pan node. Balance law: at 0 both are 1,
+/// at -1 the right side is silent, at +1 the left side is silent.
+pub fn pan_gains(pan: f32) -> (f32, f32) {
+    let pan = pan.clamp(-1.0, 1.0);
+    ((1.0 - pan).min(1.0), (1.0 + pan).min(1.0))
 }
 
 impl NodeKind {
     /// Effect kinds the user can add (Input/Output are fixed).
-    pub const EFFECTS: [NodeKind; 19] = [
+    pub const EFFECTS: [NodeKind; 21] = [
         NodeKind::HighPass,
         NodeKind::Denoise,
         NodeKind::Gate,
@@ -334,6 +365,8 @@ impl NodeKind {
         NodeKind::Gain,
         NodeKind::Makeup,
         NodeKind::Mix,
+        NodeKind::TakeSide,
+        NodeKind::Pan,
     ];
 
     pub fn label(self) -> &'static str {
@@ -360,13 +393,23 @@ impl NodeKind {
             NodeKind::Vst3 => "VST3",
             NodeKind::StereoReverb => "Stereo Reverb",
             NodeKind::StereoChorus => "Stereo Chorus",
+            NodeKind::TakeSide => "Take L/R",
+            NodeKind::Pan => "Pan",
         }
     }
 
     /// True for a node that makes a stereo signal from a mono one. Every
-    /// other node keeps the width of its input.
+    /// other node keeps the width of its input, except Take side (always
+    /// mono) and Pan (stereo when it is not centred). See
+    /// [`NodeParams::out_width`].
     pub fn makes_stereo(self) -> bool {
         matches!(self, NodeKind::StereoReverb | NodeKind::StereoChorus)
+    }
+
+    /// True for a built-in node that reads and writes both sides itself, so
+    /// it never needs a second processor for the right side.
+    fn handles_both_sides(self) -> bool {
+        self.makes_stereo() || matches!(self, NodeKind::TakeSide | NodeKind::Pan)
     }
 
     pub fn default_params(self) -> NodeParams {
@@ -521,6 +564,8 @@ impl NodeKind {
             NodeKind::Gain => NodeParams::Gain { gain_db: 0.0 },
             NodeKind::Makeup => NodeParams::Makeup { gain_db: 0.0 },
             NodeKind::Mix => NodeParams::Mix { gain_db: 0.0 },
+            NodeKind::TakeSide => NodeParams::TakeSide { side: Side::Left },
+            NodeKind::Pan => NodeParams::Pan { pan: 0.0 },
             NodeKind::Vst3 => NodeParams::Vst3 {
                 binary: String::new(),
                 class: String::new(),
@@ -837,9 +882,32 @@ pub enum NodeParams {
         #[serde(default = "default_spread")]
         spread: f32,
     },
+    /// Keeps one side of the input and sends it to both sides. The output
+    /// is always mono, so the effects after it run one time.
+    TakeSide {
+        #[serde(default)]
+        side: Side,
+    },
+    /// Balance: -1 is left only, 0 changes nothing, +1 is right only. See
+    /// [`pan_gains`].
+    Pan {
+        #[serde(default)]
+        pan: f32,
+    },
 }
 
 impl NodeParams {
+    /// Whether the output of this built-in node is stereo, given the width
+    /// of its input, when the node is not bypassed. A `Vst3` node gets its
+    /// width from its plugin, so it is not covered here.
+    pub fn out_width(&self, wide_in: bool) -> bool {
+        match self {
+            NodeParams::TakeSide { .. } => false,
+            NodeParams::Pan { pan } => wide_in || *pan != 0.0,
+            other => wide_in || other.kind().makes_stereo(),
+        }
+    }
+
     pub fn kind(&self) -> NodeKind {
         match self {
             NodeParams::Input => NodeKind::Input,
@@ -864,6 +932,8 @@ impl NodeParams {
             NodeParams::Vst3 { .. } => NodeKind::Vst3,
             NodeParams::StereoReverb { .. } => NodeKind::StereoReverb,
             NodeParams::StereoChorus { .. } => NodeKind::StereoChorus,
+            NodeParams::TakeSide { .. } => NodeKind::TakeSide,
+            NodeParams::Pan { .. } => NodeKind::Pan,
         }
     }
 }
@@ -898,6 +968,16 @@ pub struct Graph {
     pub nodes: Vec<Node>,
     pub connections: Vec<Connection>,
     next_id: NodeId,
+}
+
+/// The nodes [`Graph::split_lr_after`] adds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitIds {
+    pub take_l: NodeId,
+    pub take_r: NodeId,
+    pub pan_l: NodeId,
+    pub pan_r: NodeId,
+    pub mix: NodeId,
 }
 
 impl Default for Graph {
@@ -1014,6 +1094,172 @@ impl Graph {
         self.connections.retain(|c| c.to != to);
     }
 
+    /// Remove all wires that leave a node.
+    pub fn disconnect_from(&mut self, from: NodeId) {
+        self.connections.retain(|c| c.from != from);
+    }
+
+    /// The nodes a node feeds, in wire order, each one time.
+    fn targets(&self, from: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for c in self.connections.iter().filter(|c| c.from == from) {
+            if !out.contains(&c.to) {
+                out.push(c.to);
+            }
+        }
+        out
+    }
+
+    /// The nodes that feed a node, in wire order, each one time.
+    fn sources(&self, to: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for c in self.connections.iter().filter(|c| c.to == to) {
+            if !out.contains(&c.from) {
+                out.push(c.from);
+            }
+        }
+        out
+    }
+
+    /// True if a path of wires goes from `from` to `to`.
+    fn reaches(&self, from: NodeId, to: NodeId) -> bool {
+        let mut stack = vec![from];
+        let mut seen = Vec::new();
+        while let Some(n) = stack.pop() {
+            if n == to {
+                return true;
+            }
+            if seen.contains(&n) {
+                continue;
+            }
+            seen.push(n);
+            stack.extend(self.connections.iter().filter(|c| c.from == n).map(|c| c.to));
+        }
+        false
+    }
+
+    /// True if the graph can take `nodes` more nodes and `wires` more wires.
+    fn has_room(&self, nodes: usize, wires: usize) -> bool {
+        self.nodes.len() + nodes <= MAX_NODES && self.connections.len() + wires <= MAX_CONNECTIONS
+    }
+
+    /// Add one wire without the one-input rule of [`Graph::connect`]: the
+    /// wires into a node are summed. Refuses a duplicate wire, a wire into
+    /// the Input, a self-loop and a wire that makes a cycle.
+    fn add_wire(&mut self, from: NodeId, to: NodeId) -> bool {
+        if from == to
+            || self.kind_of(to) == Some(NodeKind::Input)
+            || self.connections.iter().any(|c| c.from == from && c.to == to)
+            || self.reaches(to, from)
+        {
+            return false;
+        }
+        self.connections.push(Connection { from, to });
+        true
+    }
+
+    /// Add a copy of a node: the same parameters and bypass, solo off, a
+    /// little down and to the right, with no wires. Input and Output
+    /// cannot be copied.
+    pub fn duplicate_node(&mut self, id: NodeId) -> Option<NodeId> {
+        let node = self.node(id)?;
+        if matches!(node.params.kind(), NodeKind::Input | NodeKind::Output) || !self.has_room(1, 0) {
+            return None;
+        }
+        let (params, bypass) = (node.params.clone(), node.bypass);
+        let pos = [node.pos[0] + 30.0, node.pos[1] + 30.0];
+        let copy = self.add_node(params, pos);
+        if let Some(n) = self.node_mut(copy) {
+            n.bypass = bypass;
+        }
+        Some(copy)
+    }
+
+    /// Add a node after `id`, on every wire that leaves `id`: `id` feeds
+    /// the new node and the new node feeds each node `id` fed. With no
+    /// wire out of `id`, the new node is simply wired after it. Not
+    /// allowed after the Output node, or for an Input or Output node.
+    pub fn insert_after(&mut self, id: NodeId, params: NodeParams, pos: [f32; 2]) -> Option<NodeId> {
+        let kind = self.kind_of(id)?;
+        if kind == NodeKind::Output
+            || matches!(params.kind(), NodeKind::Input | NodeKind::Output)
+            || !self.has_room(1, 1)
+        {
+            return None;
+        }
+        let targets = self.targets(id);
+        let new = self.add_node(params, pos);
+        self.disconnect_from(id);
+        self.add_wire(id, new);
+        for t in targets {
+            self.add_wire(new, t);
+        }
+        Some(new)
+    }
+
+    /// Remove a node and wire each node that fed it to each node it fed,
+    /// so the chain stays whole. Several sources into one node are summed,
+    /// the same as through a Mix. Returns false, with nothing changed, for
+    /// Input, Output, an unknown node, or when the wires would pass
+    /// [`MAX_CONNECTIONS`].
+    pub fn remove_node_joined(&mut self, id: NodeId) -> bool {
+        match self.kind_of(id) {
+            None | Some(NodeKind::Input) | Some(NodeKind::Output) => return false,
+            Some(_) => {}
+        }
+        let (sources, targets) = (self.sources(id), self.targets(id));
+        let own = self.connections.iter().filter(|c| c.from == id || c.to == id).count();
+        if self.connections.len() - own + sources.len() * targets.len() > MAX_CONNECTIONS {
+            return false;
+        }
+        self.remove_node(id);
+        for &s in &sources {
+            for &t in &targets {
+                self.add_wire(s, t);
+            }
+        }
+        true
+    }
+
+    /// Build an optional left/right split after node `id`: the signal goes
+    /// to a Take L and a Take R node, each into a Pan node (fully left and
+    /// fully right), and both Pans meet in a Mix. The wires that left `id`
+    /// leave the Mix instead. With nothing added between the Takes and the
+    /// Pans, the Mix gives back the signal of `id` unchanged.
+    ///
+    /// The new nodes go in two rows to the right of `id`, and the nodes
+    /// after `id` move right to make space. Not allowed after the Output.
+    pub fn split_lr_after(&mut self, id: NodeId) -> Option<SplitIds> {
+        const COL: f32 = 200.0;
+        const ROW: f32 = 50.0;
+        let kind = self.kind_of(id)?;
+        if kind == NodeKind::Output || !self.has_room(5, 6) {
+            return None;
+        }
+        let [x, y] = self.node(id)?.pos;
+        // Make space: the nodes after `id`, to its right, move three columns.
+        let after: Vec<NodeId> = self.nodes.iter().map(|n| n.id).filter(|&n| n != id && self.reaches(id, n)).collect();
+        for n in &mut self.nodes {
+            if after.contains(&n.id) && n.pos[0] > x {
+                n.pos[0] += 3.0 * COL;
+            }
+        }
+        let targets = self.targets(id);
+        let take_l = self.add_node(NodeParams::TakeSide { side: Side::Left }, [x + COL, y - ROW]);
+        let take_r = self.add_node(NodeParams::TakeSide { side: Side::Right }, [x + COL, y + ROW]);
+        let pan_l = self.add_node(NodeParams::Pan { pan: -1.0 }, [x + 2.0 * COL, y - ROW]);
+        let pan_r = self.add_node(NodeParams::Pan { pan: 1.0 }, [x + 2.0 * COL, y + ROW]);
+        let mix = self.add_node(NodeParams::Mix { gain_db: 0.0 }, [x + 3.0 * COL, y]);
+        self.disconnect_from(id);
+        for (from, to) in [(id, take_l), (id, take_r), (take_l, pan_l), (take_r, pan_r), (pan_l, mix), (pan_r, mix)] {
+            self.add_wire(from, to);
+        }
+        for t in targets {
+            self.add_wire(mix, t);
+        }
+        Some(SplitIds { take_l, take_r, pan_l, pan_r, mix })
+    }
+
     pub fn upstream(&self, to: NodeId) -> Option<NodeId> {
         self.connections.iter().find(|c| c.to == to).map(|c| c.from)
     }
@@ -1116,7 +1362,7 @@ impl Graph {
             } else if let NodeParams::Vst3 { mono, .. } = &node.params {
                 !mono && plugin_stereo(id).unwrap_or(wide_in)
             } else {
-                wide_in || node.params.kind().makes_stereo()
+                node.params.out_width(wide_in)
             };
             out.insert(id, (wide_in, wide_out));
         }
@@ -1330,6 +1576,9 @@ enum NodeProc {
     Mix(SmoothedGain),
     StereoReverb(Box<StereoReverb>),
     StereoChorus(Box<StereoChorus>),
+    TakeSide(Side),
+    /// The left and right gains, each gliding to its target.
+    Pan { left: Smoothed, right: Smoothed },
 }
 
 impl NodeProc {
@@ -1404,6 +1653,14 @@ impl NodeProc {
             NodeParams::StereoChorus { .. } => {
                 NodeProc::StereoChorus(Box::new(StereoChorus::new(SAMPLE_RATE, stereo_chorus_settings(params))))
             }
+            NodeParams::TakeSide { side } => NodeProc::TakeSide(side),
+            NodeParams::Pan { pan } => {
+                let (l, r) = pan_gains(pan);
+                NodeProc::Pan {
+                    left: Smoothed::new(l, SAMPLE_RATE, GLIDE_MS),
+                    right: Smoothed::new(r, SAMPLE_RATE, GLIDE_MS),
+                }
+            }
         }
     }
 
@@ -1429,6 +1686,8 @@ impl NodeProc {
             NodeProc::Mix(_) => NodeKind::Mix,
             NodeProc::StereoReverb(_) => NodeKind::StereoReverb,
             NodeProc::StereoChorus(_) => NodeKind::StereoChorus,
+            NodeProc::TakeSide(_) => NodeKind::TakeSide,
+            NodeProc::Pan { .. } => NodeKind::Pan,
         }
     }
 
@@ -1511,6 +1770,14 @@ impl NodeProc {
             }
             (NodeProc::Mix(g), NodeParams::Mix { gain_db }) => {
                 g.set_db(*gain_db);
+            }
+            (NodeProc::TakeSide(s), NodeParams::TakeSide { side }) => {
+                *s = *side;
+            }
+            (NodeProc::Pan { left, right }, NodeParams::Pan { pan }) => {
+                let (l, r) = pan_gains(*pan);
+                left.set(l);
+                right.set(r);
             }
             _ => {}
         }
@@ -1624,6 +1891,13 @@ impl NodeProc {
                     *o = 0.5 * (l + rt);
                 }
             }
+            // As a mono node, the input is on both sides.
+            NodeProc::TakeSide(_) => output.copy_from_slice(input),
+            NodeProc::Pan { left, right } => {
+                for (o, &x) in output.iter_mut().zip(input) {
+                    *o = x * 0.5 * (left.next() + right.next());
+                }
+            }
         }
     }
 
@@ -1643,6 +1917,19 @@ impl NodeProc {
             NodeProc::StereoChorus(c) => {
                 for ((&l, &rt), (ol, or)) in frames {
                     (*ol, *or) = c.process(l, rt);
+                }
+                true
+            }
+            NodeProc::TakeSide(side) => {
+                let src = if *side == Side::Left { in_l } else { in_r };
+                out_l.copy_from_slice(src);
+                out_r.copy_from_slice(src);
+                true
+            }
+            NodeProc::Pan { left, right } => {
+                for ((&l, &rt), (ol, or)) in frames {
+                    *ol = l * left.next();
+                    *or = rt * right.next();
                 }
                 true
             }
@@ -1824,7 +2111,7 @@ impl GraphProcessor {
                 let mono = self.mono_out.get(&id).copied().unwrap_or(false);
                 !mono && self.effects.get(&id).map_or(wide_in, |e| e.stereo_out())
             } else {
-                wide_in || kind.makes_stereo()
+                self.params.get(&id).map_or(wide_in || kind.makes_stereo(), |p| p.out_width(wide_in))
             };
             self.stereo_in.insert(id, wide_in);
             self.stereo_out.insert(id, wide_out);
@@ -1832,7 +2119,7 @@ impl GraphProcessor {
             // A mono effect with a stereo input needs its own state for the
             // right side. A plugin and a node that makes stereo do not.
             let needs_right = wide_in
-                && !kind.makes_stereo()
+                && !kind.handles_both_sides()
                 && !matches!(kind, NodeKind::Vst3 | NodeKind::Input | NodeKind::Output);
             let have_right = self.procs_right.get(&id).is_some_and(|p| p.kind() == kind);
             if needs_right && !have_right {
@@ -2666,5 +2953,310 @@ mod tests {
         g.remove_node(gate);
         assert!(g.node(gate).is_none());
         assert!(g.connections.iter().all(|c| c.from != gate && c.to != gate));
+    }
+
+    /// Input -> a plugin that makes the right side half as loud -> `rest`.
+    /// Returns the graph and the plugin node.
+    fn widened(rest: &[NodeParams]) -> (Graph, NodeId) {
+        let mut all = vec![vst_params(false)];
+        all.extend(rest.iter().cloned());
+        let g = Graph::linear(all);
+        let vst = id_of(&g, NodeKind::Vst3);
+        (g, vst)
+    }
+
+    fn run_widened(g: &Graph, vst: NodeId, blocks: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut p = GraphProcessor::new(g);
+        p.install_effect(vst, Box::new(Widen));
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for b in 0..blocks {
+            let input: Vec<f32> = (0..480).map(|i| (((b * 480 + i) as f32) * 0.05).sin() * 0.3).collect();
+            let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+            p.process_stereo(&input, &mut l, &mut r);
+            left.extend(l);
+            right.extend(r);
+        }
+        (left, right)
+    }
+
+    #[test]
+    fn a_split_with_nothing_in_between_gives_back_the_source_exactly() {
+        let (plain, vst) = widened(&[]);
+        let (want_l, want_r) = run_widened(&plain, vst, 10);
+        assert!(sides_differ(&want_l, &want_r), "the source is not stereo");
+
+        let mut split = plain.clone();
+        let ids = split.split_lr_after(vst).expect("split");
+        let out = split.output_id().unwrap();
+        assert_eq!(split.sources(out), vec![ids.mix]);
+        assert_eq!(split.targets(vst), vec![ids.take_l, ids.take_r]);
+        let (l, r) = run_widened(&split, vst, 10);
+        assert_eq!(l, want_l, "the left side changed");
+        assert_eq!(r, want_r, "the right side changed");
+    }
+
+    #[test]
+    fn take_side_makes_the_signal_after_it_mono() {
+        for side in Side::ALL {
+            let (g, vst) = widened(&[NodeParams::TakeSide { side }, NodeKind::Eq.default_params()]);
+            let (take, eq) = (id_of(&g, NodeKind::TakeSide), id_of(&g, NodeKind::Eq));
+            let mut p = GraphProcessor::new(&g);
+            p.install_effect(vst, Box::new(Widen));
+            assert!(!p.is_stereo_out(take));
+            assert!(!p.procs_right.contains_key(&eq), "the EQ runs two times for nothing");
+            let widths = g.widths(|_| Some(true));
+            assert!(!widths[&take].1 && !widths[&eq].0);
+
+            let (l, r) = run_widened(&g, vst, 1);
+            assert_eq!(l, r);
+            // The plain source: the left side is the input, the right is half.
+            let (src_l, src_r) = run_widened(&widened(&[]).0, vst, 1);
+            let src = if side == Side::Left { src_l } else { src_r };
+            let (only, _) = run_widened(&Graph::linear(vec![vst_params(false), NodeParams::TakeSide { side }]), vst, 1);
+            assert_eq!(only, src, "{side:?} took the wrong side");
+        }
+    }
+
+    #[test]
+    fn pan_in_the_centre_changes_nothing() {
+        let (plain, vst) = widened(&[]);
+        let (want_l, want_r) = run_widened(&plain, vst, 4);
+        let (g, _) = widened(&[NodeParams::Pan { pan: 0.0 }]);
+        let (l, r) = run_widened(&g, vst, 4);
+        assert_eq!((l, r), (want_l, want_r));
+        // A centred Pan on a mono signal keeps it mono.
+        let mono = Graph::linear(vec![NodeParams::Pan { pan: 0.0 }]);
+        let pan = id_of(&mono, NodeKind::Pan);
+        assert!(!GraphProcessor::new(&mono).is_stereo_out(pan));
+        assert!(!mono.widths(|_| None)[&pan].1);
+    }
+
+    #[test]
+    fn pan_fully_left_and_fully_right() {
+        let input: Vec<f32> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        for (pan, left_on) in [(-1.0, true), (1.0, false)] {
+            let g = Graph::linear(vec![NodeParams::Pan { pan }]);
+            let id = id_of(&g, NodeKind::Pan);
+            let mut p = GraphProcessor::new(&g);
+            assert!(p.is_stereo_out(id));
+            assert!(g.widths(|_| None)[&id].1);
+            let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+            p.process_stereo(&input, &mut l, &mut r);
+            let (on, off) = if left_on { (l, r) } else { (r, l) };
+            assert_eq!(on, input);
+            assert!(off.iter().all(|&v| v == 0.0));
+        }
+        assert_eq!(pan_gains(-0.5), (1.0, 0.5));
+        assert_eq!(pan_gains(0.25), (0.75, 1.0));
+    }
+
+    #[test]
+    fn a_bypassed_pan_adds_no_width() {
+        let mut g = Graph::linear(vec![NodeParams::Pan { pan: -1.0 }]);
+        let id = id_of(&g, NodeKind::Pan);
+        g.node_mut(id).unwrap().bypass = true;
+        assert!(!GraphProcessor::new(&g).is_stereo_out(id));
+        assert!(!g.widths(|_| None)[&id].1);
+    }
+
+    #[test]
+    fn pan_glides_to_a_new_value() {
+        let mut g = Graph::linear(vec![NodeParams::Pan { pan: 0.0 }]);
+        let id = id_of(&g, NodeKind::Pan);
+        let mut p = GraphProcessor::new(&g);
+        g.node_mut(id).unwrap().params = NodeParams::Pan { pan: 1.0 };
+        p.apply_graph(&g);
+        let input = vec![1.0_f32; 480];
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for _ in 0..20 {
+            let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+            p.process_stereo(&input, &mut l, &mut r);
+            left.extend(l);
+            right.extend(r);
+        }
+        // The left side falls step by step, it does not jump to silence.
+        assert!(left[0] > 0.9, "the gain jumped: {}", left[0]);
+        assert!(left.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.01));
+        assert_eq!(*left.last().unwrap(), 0.0, "the left side never got to silence");
+        assert!(right.iter().all(|&v| v == 1.0));
+    }
+
+    #[test]
+    fn take_side_and_pan_survive_a_round_trip() {
+        let mut g = Graph::linear(vec![NodeParams::TakeSide { side: Side::Right }, NodeParams::Pan { pan: -0.4 }]);
+        g.split_lr_after(id_of(&g, NodeKind::Input)).unwrap();
+        let text = ron::to_string(&g).unwrap();
+        assert_eq!(Graph::from_ron(&text).unwrap(), g);
+        // A file that leaves out the fields gets the defaults.
+        assert_eq!(params_from_ron("TakeSide()"), NodeParams::TakeSide { side: Side::Left });
+        assert_eq!(params_from_ron("Pan()"), NodeParams::Pan { pan: 0.0 });
+    }
+
+    #[test]
+    fn an_older_graph_still_loads() {
+        // A file from before the split nodes, with every older kind.
+        let old = r#"(
+            nodes: [
+                (id: 1, params: Input, bypass: false, pos: (0.0, 0.0)),
+                (id: 2, params: StereoChorus(depth_ms: 2.0, rate_hz: 0.6, mix: 0.35, base_ms: 12.0, voices: 2, feedback: 0.0, highcut_hz: 10000.0), bypass: false, pos: (1.0, 0.0)),
+                (id: 3, params: Mix(gain_db: 0.0), bypass: false, pos: (2.0, 0.0)),
+                (id: 4, params: Output, bypass: false, pos: (3.0, 0.0)),
+            ],
+            connections: [(from: 1, to: 2), (from: 2, to: 3), (from: 3, to: 4)],
+            next_id: 5,
+        )"#;
+        let g = Graph::from_ron(old).expect("an older graph should still load");
+        assert_eq!(g.nodes.len(), 4);
+        assert_eq!(g.exec_order().len(), 4);
+    }
+
+    /// Input -> HPF -> EQ -> Output, with the ids of the two effects.
+    fn small_chain() -> (Graph, NodeId, NodeId) {
+        let g = chain_of(&[NodeKind::HighPass, NodeKind::Eq]);
+        let (hpf, eq) = (id_of(&g, NodeKind::HighPass), id_of(&g, NodeKind::Eq));
+        (g, hpf, eq)
+    }
+
+    #[test]
+    fn duplicate_copies_a_node_without_wires() {
+        let (mut g, hpf, _) = small_chain();
+        g.node_mut(hpf).unwrap().bypass = true;
+        g.set_solo(hpf, true);
+        let wires = g.connections.clone();
+        let copy = g.duplicate_node(hpf).unwrap();
+        let (a, b) = (g.node(hpf).unwrap().clone(), g.node(copy).unwrap().clone());
+        assert_eq!(b.params, a.params);
+        assert!(b.bypass);
+        assert!(!b.solo);
+        assert_ne!(b.pos, a.pos);
+        assert_eq!(g.connections, wires);
+        assert!(g.duplicate_node(g.input_id().unwrap()).is_none());
+        assert!(g.duplicate_node(g.output_id().unwrap()).is_none());
+        assert!(g.duplicate_node(999).is_none());
+    }
+
+    #[test]
+    fn insert_after_goes_on_every_wire_out() {
+        let (mut g, hpf, eq) = small_chain();
+        let out = g.output_id().unwrap();
+        // A second wire out of the HPF.
+        g.connect(hpf, out);
+        let gain = g.insert_after(hpf, NodeKind::Gain.default_params(), [0.0, 0.0]).unwrap();
+        assert_eq!(g.targets(hpf), vec![gain]);
+        assert_eq!(g.targets(gain), vec![eq, out]);
+        assert_eq!(g.exec_order().len(), g.nodes.len());
+
+        // With no wire out, it is simply wired after the node.
+        let lone = g.add_node(NodeKind::Gain.default_params(), [0.0, 0.0]);
+        let after = g.insert_after(lone, NodeKind::Eq.default_params(), [0.0, 0.0]).unwrap();
+        assert_eq!(g.targets(lone), vec![after]);
+        assert!(g.targets(after).is_empty());
+
+        assert!(g.insert_after(out, NodeKind::Gain.default_params(), [0.0, 0.0]).is_none());
+        assert!(g.insert_after(hpf, NodeParams::Output, [0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn insert_after_keeps_the_other_inputs_of_a_mix() {
+        let mut g = Graph::parallel_demo();
+        let gate = id_of(&g, NodeKind::Gate);
+        let mix = id_of(&g, NodeKind::Mix);
+        let before = g.sources(mix);
+        let dry = before[0];
+        let gain = g.insert_after(dry, NodeKind::Gain.default_params(), [0.0, 0.0]).unwrap();
+        let after = g.sources(mix);
+        assert_eq!(after.len(), before.len());
+        assert!(after.contains(&gain) && !after.contains(&dry));
+        assert_eq!(g.targets(gate).len(), 3);
+    }
+
+    #[test]
+    fn remove_joined_keeps_the_chain_whole() {
+        let (mut g, hpf, eq) = small_chain();
+        let input = g.input_id().unwrap();
+        assert!(g.remove_node_joined(hpf));
+        assert!(g.node(hpf).is_none());
+        assert_eq!(g.targets(input), vec![eq]);
+        assert_eq!(g.exec_path().len(), 3);
+
+        // Removing a Mix wires each branch straight to what came after it.
+        let mut g = Graph::parallel_demo();
+        let mix = id_of(&g, NodeKind::Mix);
+        let branches = g.sources(mix);
+        let eq = id_of(&g, NodeKind::Eq);
+        assert!(g.remove_node_joined(mix));
+        let mut got = g.sources(eq);
+        got.sort();
+        let mut want = branches;
+        want.sort();
+        assert_eq!(got, want);
+
+        assert!(!g.remove_node_joined(g.input_id().unwrap()));
+        assert!(!g.remove_node_joined(g.output_id().unwrap()));
+    }
+
+    #[test]
+    fn disconnect_from_removes_only_the_wires_out() {
+        let (mut g, hpf, _) = small_chain();
+        let input = g.input_id().unwrap();
+        g.disconnect_from(hpf);
+        assert!(g.targets(hpf).is_empty());
+        assert_eq!(g.targets(input), vec![hpf]);
+    }
+
+    #[test]
+    fn split_wires_the_two_sides_and_makes_space() {
+        let (mut g, hpf, eq) = small_chain();
+        let eq_x = g.node(eq).unwrap().pos[0];
+        let ids = g.split_lr_after(hpf).unwrap();
+        assert_eq!(g.targets(hpf), vec![ids.take_l, ids.take_r]);
+        assert_eq!(g.targets(ids.take_l), vec![ids.pan_l]);
+        assert_eq!(g.targets(ids.take_r), vec![ids.pan_r]);
+        assert_eq!(g.targets(ids.pan_l), vec![ids.mix]);
+        assert_eq!(g.targets(ids.pan_r), vec![ids.mix]);
+        assert_eq!(g.targets(ids.mix), vec![eq]);
+        assert_eq!(g.node(ids.pan_l).unwrap().params, NodeParams::Pan { pan: -1.0 });
+        assert_eq!(g.node(ids.pan_r).unwrap().params, NodeParams::Pan { pan: 1.0 });
+        assert_eq!(g.node(ids.take_r).unwrap().params, NodeParams::TakeSide { side: Side::Right });
+        // Two rows, and the EQ moved out of the way.
+        assert!(g.node(ids.take_l).unwrap().pos[1] < g.node(ids.take_r).unwrap().pos[1]);
+        assert!(g.node(eq).unwrap().pos[0] > g.node(ids.mix).unwrap().pos[0]);
+        assert!(g.node(eq).unwrap().pos[0] > eq_x);
+        assert_eq!(g.exec_order().len(), g.nodes.len());
+        assert!(g.split_lr_after(g.output_id().unwrap()).is_none());
+    }
+
+    #[test]
+    fn graph_edits_respect_the_limits() {
+        let mut g = Graph::linear(vec![NodeKind::Gain.default_params(); MAX_NODES - 2]);
+        assert_eq!(g.nodes.len(), MAX_NODES);
+        let gain = id_of(&g, NodeKind::Gain);
+        let before = g.clone();
+        assert!(g.duplicate_node(gain).is_none());
+        assert!(g.insert_after(gain, NodeKind::Eq.default_params(), [0.0, 0.0]).is_none());
+        assert!(g.split_lr_after(gain).is_none());
+        assert_eq!(g, before);
+        assert!(g.check_limits().is_ok());
+    }
+
+    #[test]
+    fn graph_edits_never_make_a_cycle_or_a_duplicate_wire() {
+        let (mut g, hpf, eq) = small_chain();
+        assert!(!g.add_wire(eq, hpf), "a cycle");
+        let input = g.input_id().unwrap();
+        assert!(!g.add_wire(input, hpf), "a duplicate");
+        assert!(!g.add_wire(hpf, input), "into the input");
+        g.split_lr_after(hpf).unwrap();
+        g.insert_after(hpf, NodeKind::Gain.default_params(), [0.0, 0.0]).unwrap();
+        let mut seen = Vec::new();
+        for c in &g.connections {
+            assert!(!seen.contains(c), "duplicate wire {c:?}");
+            seen.push(*c);
+        }
+        assert_eq!(g.exec_order().len(), g.nodes.len());
+        // Kahn's order puts every wire forwards when there is no cycle.
+        let order = g.exec_order();
+        let at = |id| order.iter().position(|&n| n == id).unwrap();
+        assert!(g.connections.iter().all(|c| at(c.from) < at(c.to)));
     }
 }

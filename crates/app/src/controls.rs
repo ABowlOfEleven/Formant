@@ -13,7 +13,7 @@ use formant_core::dsp::reverb::ReverbKind;
 use formant_core::dsp::saturator::SatKind;
 use formant_core::dsp::highpass::SLOPES;
 use formant_core::dsp::Scale;
-use formant_core::graph::hpf_slope;
+use formant_core::graph::{hpf_slope, Side};
 use formant_core::NodeParams;
 
 use crate::hw::{self, KnobSpec};
@@ -319,6 +319,8 @@ fn controls_for(params: &mut NodeParams, all: bool) -> Option<Vec<Ctl<'_>>> {
             vec![bi_knob(gain_db, "gain", (-24.0, 24.0), "dB", 1, "Volume adjustment.")]
         }
         P::Mix { gain_db } => vec![bi_knob(gain_db, "output", (-24.0, 24.0), "dB", 1, "Trim after summing every wire into this node.")],
+        P::TakeSide { side } => vec![choice("side", side, &Side::ALL, Side::label, "The side of the input to keep. It goes to both sides of the output, so the signal after this node is mono.")],
+        P::Pan { pan } => vec![bi_knob(pan, "pan", (-1.0, 1.0), "", 2, "Move the signal to the left or the right. -1 is left only, 0 changes nothing, +1 is right only. Double-click to centre.")],
         P::Vst3 { .. } | P::Denoise | P::Input | P::Output => return None,
     })
 }
@@ -358,7 +360,8 @@ fn primary_label(params: &NodeParams) -> Option<&'static str> {
         P::Limiter { .. } => "ceiling",
         P::Gain { .. } | P::Makeup { .. } => "gain",
         P::Mix { .. } => "output",
-        P::Vst3 { .. } | P::Denoise | P::Input | P::Output => return None,
+        P::Pan { .. } => "pan",
+        P::Vst3 { .. } | P::TakeSide { .. } | P::Denoise | P::Input | P::Output => return None,
     })
 }
 
@@ -472,7 +475,7 @@ mod tests {
     fn mixer_knob_comes_from_the_inspector_list() {
         for kind in NodeKind::EFFECTS {
             let mut p = kind.default_params();
-            if matches!(kind, NodeKind::Denoise | NodeKind::Vst3) {
+            if matches!(kind, NodeKind::Denoise | NodeKind::Vst3 | NodeKind::TakeSide) {
                 assert!(primary_knob(&mut p).is_none());
                 continue;
             }
