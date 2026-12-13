@@ -297,12 +297,44 @@ impl IPlugFrameTrait for HostFrame {
 
 impl IRunLoopTrait for HostFrame {
     unsafe fn registerEventHandler(&self, handler: *mut IEventHandler, fd: FileDescriptor) -> tresult {
-        let Some(handler) = ComRef::from_raw(handler) else { return kInvalidArgument };
-        lock(&RUN_LOOP).fds.push(FdEntry { frame: self.frame_id, fd, handler: handler.to_com_ptr() });
-        kResultTrue
+        run_loop::register_fd(self.frame_id, handler, fd)
     }
 
     unsafe fn unregisterEventHandler(&self, handler: *mut IEventHandler) -> tresult {
+        run_loop::unregister_fd(handler)
+    }
+
+    unsafe fn registerTimer(&self, handler: *mut ITimerHandler, ms: TimerInterval) -> tresult {
+        run_loop::register_timer(self.frame_id, handler, ms)
+    }
+
+    unsafe fn unregisterTimer(&self, handler: *mut ITimerHandler) -> tresult {
+        run_loop::unregister_timer(handler)
+    }
+}
+
+/// The run loop as plain functions, for each host object that is an
+/// `IRunLoop`: the frame of an editor window and the host context.
+pub(crate) mod run_loop {
+    use super::*;
+
+    /// A new owner id for registrations (see [`purge`]).
+    pub(crate) fn new_id() -> u64 {
+        NEXT_FRAME.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Drop every registration that `owner` made.
+    pub(crate) fn purge(owner: u64) {
+        purge_run_loop(owner);
+    }
+
+    pub(crate) unsafe fn register_fd(owner: u64, handler: *mut IEventHandler, fd: FileDescriptor) -> tresult {
+        let Some(handler) = ComRef::from_raw(handler) else { return kInvalidArgument };
+        lock(&RUN_LOOP).fds.push(FdEntry { frame: owner, fd, handler: handler.to_com_ptr() });
+        kResultTrue
+    }
+
+    pub(crate) unsafe fn unregister_fd(handler: *mut IEventHandler) -> tresult {
         if handler.is_null() {
             return kInvalidArgument;
         }
@@ -319,13 +351,13 @@ impl IRunLoopTrait for HostFrame {
         }
     }
 
-    unsafe fn registerTimer(&self, handler: *mut ITimerHandler, ms: TimerInterval) -> tresult {
+    pub(crate) unsafe fn register_timer(owner: u64, handler: *mut ITimerHandler, ms: TimerInterval) -> tresult {
         let Some(handler) = ComRef::from_raw(handler) else { return kInvalidArgument };
         // A zero interval would fire on every pump; one UI frame is the
         // finest resolution we have anyway.
         let interval = Duration::from_millis(ms.max(1));
         lock(&RUN_LOOP).timers.push(TimerEntry {
-            frame: self.frame_id,
+            frame: owner,
             interval,
             next: Instant::now() + interval,
             handler: handler.to_com_ptr(),
@@ -333,7 +365,7 @@ impl IRunLoopTrait for HostFrame {
         kResultTrue
     }
 
-    unsafe fn unregisterTimer(&self, handler: *mut ITimerHandler) -> tresult {
+    pub(crate) unsafe fn unregister_timer(handler: *mut ITimerHandler) -> tresult {
         if handler.is_null() {
             return kInvalidArgument;
         }

@@ -15,10 +15,12 @@ use serde::Deserialize;
 
 mod cache;
 mod component_handler;
+mod connection;
 pub mod editor;
 mod host_context;
 pub mod host;
 mod loader;
+mod message;
 mod module;
 mod param_changes;
 mod stream;

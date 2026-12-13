@@ -43,6 +43,9 @@ pub struct PluginEditor {
     window: Option<Window>,
     name: String,
     state_source: StateSource,
+    /// The message link to the processor, if the plugin has one. Closed
+    /// before the controller shuts down.
+    link: Option<Arc<crate::connection::Link>>,
     // Last field so it drops last: every COM pointer above points into the
     // module's code and must be released before the library can unload.
     _module: Arc<Module>,
@@ -61,6 +64,7 @@ impl PluginEditor {
         params: Vec<ParamDesc>,
         name: String,
         state_source: StateSource,
+        link: Option<Arc<crate::connection::Link>>,
     ) -> Self {
         Self {
             _module: module,
@@ -74,6 +78,7 @@ impl PluginEditor {
             window: None,
             name,
             state_source,
+            link,
         }
     }
 
@@ -192,6 +197,10 @@ impl PluginEditor {
 impl Drop for PluginEditor {
     fn drop(&mut self) {
         self.close();
+        // No message reaches the controller after this.
+        if let Some(link) = &self.link {
+            link.close();
+        }
         // SAFETY: detach the handler and terminate a separate controller.
         unsafe {
             self.controller.setComponentHandler(std::ptr::null_mut());

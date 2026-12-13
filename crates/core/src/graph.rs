@@ -1665,12 +1665,18 @@ impl GraphProcessor {
 
     /// Install (or replace) the effect backing a `Vst3` node. Called from the
     /// audio thread after the host hands an instance across.
-    pub fn install_effect(&mut self, id: NodeId, effect: Box<dyn AudioEffect>) {
-        self.effects.insert(id, effect);
+    ///
+    /// Returns the effect that was there, if any. The caller decides where it
+    /// is dropped: dropping a plugin shuts it down and frees memory, which
+    /// does not belong on the audio thread.
+    pub fn install_effect(&mut self, id: NodeId, effect: Box<dyn AudioEffect>) -> Option<Box<dyn AudioEffect>> {
+        self.effects.insert(id, effect)
     }
 
-    pub fn remove_effect(&mut self, id: NodeId) {
-        self.effects.remove(&id);
+    /// Take the effect of a node out. See [`Self::install_effect`] for why it
+    /// is returned.
+    pub fn remove_effect(&mut self, id: NodeId) -> Option<Box<dyn AudioEffect>> {
+        self.effects.remove(&id)
     }
 
     /// Route a parameter edit to a node's effect.

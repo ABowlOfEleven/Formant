@@ -38,6 +38,7 @@ pub struct Engine {
     graph: Arc<Mutex<Graph>>,
     graph_dirty: Arc<AtomicBool>,
     effect_tx: Sender<EffectCommand>,
+    retired_rx: mpsc::Receiver<Box<dyn AudioEffect>>,
     hotkey_running: Arc<AtomicBool>,
     hotkey_handle: Option<JoinHandle<()>>,
 }
@@ -62,6 +63,9 @@ impl Engine {
         let bindings = SharedBindings::new(&config.bindings);
 
         let (effect_tx, effect_rx) = mpsc::channel::<EffectCommand>();
+        // Effects that the audio thread took out of the chain go back to the
+        // UI thread, which shuts them down.
+        let (retired_tx, retired_rx) = mpsc::channel::<Box<dyn AudioEffect>>();
 
         let mut processor = GraphProcessor::new(&initial_graph);
         let mut loudness = formant_core::dsp::Loudness::new(formant_core::SAMPLE_RATE);
@@ -87,8 +91,16 @@ impl Engine {
             // Drain pending VST install/remove handoffs.
             while let Ok(cmd) = effect_rx.try_recv() {
                 match cmd {
-                    EffectCommand::Install { id, effect } => processor.install_effect(id, effect),
-                    EffectCommand::Remove { id } => processor.remove_effect(id),
+                    EffectCommand::Install { id, effect } => {
+                        if let Some(old) = processor.install_effect(id, effect) {
+                            let _ = retired_tx.send(old);
+                        }
+                    }
+                    EffectCommand::Remove { id } => {
+                        if let Some(old) = processor.remove_effect(id) {
+                            let _ = retired_tx.send(old);
+                        }
+                    }
                     EffectCommand::SetParam { id, param, value } => {
                         processor.set_effect_param(id, param, value)
                     }
@@ -180,6 +192,7 @@ impl Engine {
             graph,
             graph_dirty,
             effect_tx,
+            retired_rx,
             hotkey_running,
             hotkey_handle,
         })
@@ -204,9 +217,18 @@ impl Engine {
         let _ = self.effect_tx.send(EffectCommand::Install { id, effect });
     }
 
-    /// Tell the audio thread to drop the effect for a node.
+    /// Tell the audio thread to take the effect of a node out of the chain.
+    /// The effect comes back through [`Self::drop_retired_effects`].
     pub fn remove_effect(&self, id: NodeId) {
         let _ = self.effect_tx.send(EffectCommand::Remove { id });
+    }
+
+    /// Shut down the effects that the audio thread handed back. Call from the
+    /// UI thread, each frame.
+    pub fn drop_retired_effects(&self) {
+        while let Ok(effect) = self.retired_rx.try_recv() {
+            drop(effect);
+        }
     }
 
     /// Set a VST node's normalized parameter value.

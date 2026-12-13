@@ -14,12 +14,15 @@ use anyhow::{anyhow, bail, Result};
 use vst3::ComPtr;
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessor, IAudioProcessorTrait, IComponent,
-    IComponentTrait, IComponent_iid, IConnectionPoint, IConnectionPointTrait, IEditController,
+    IComponentTrait, IComponent_iid, IConnectionPoint, IEditController,
     IEditControllerTrait, IEditController_iid, ParameterInfo, ProcessData, ProcessSetup,
 };
 use vst3::Steinberg::{
-    kResultOk, FUnknown, IPluginBaseTrait, IPluginFactory, IPluginFactoryTrait, PClassInfo, TUID,
+    kResultOk, FUnknown, IPluginBaseTrait, IPluginFactory, IPluginFactory3, IPluginFactory3Trait, IPluginFactoryTrait,
+    PClassInfo, TUID,
 };
+
+use crate::connection::Link;
 
 use crate::editor::PluginEditor;
 use crate::module::Module;
@@ -55,6 +58,9 @@ pub struct PluginInstance {
     /// the UI thread. Set to false, under the lock, before the component is
     /// terminated, so the editor never calls into a dead component.
     alive: Arc<Mutex<bool>>,
+    /// The message link to the controller, if the plugin has one. Closed
+    /// before the component shuts down.
+    link: Option<Arc<Link>>,
     pending: Vec<(u32, f64)>,
     max_block: usize,
     in_l: Vec<f32>,
@@ -156,6 +162,10 @@ impl Drop for PluginInstance {
             // later one.
             let mut alive = self.alive.lock().unwrap_or_else(|e| e.into_inner());
             *alive = false;
+            // No message reaches the component after this.
+            if let Some(link) = &self.link {
+                link.close();
+            }
             if let Some(processor) = &self.processor {
                 processor.setProcessing(T_FALSE);
             }
@@ -194,6 +204,15 @@ unsafe fn build(
     let component = ComPtr::<IComponent>::from_raw(obj as *mut IComponent)
         .ok_or_else(|| anyhow!("null component"))?;
 
+    // A factory can want the host too: on Linux this is where a plugin finds
+    // the run loop for work that is not tied to an editor window.
+    if let Some(factory3) = factory.cast::<IPluginFactory3>() {
+        let context = host_context::for_factories();
+        if !context.is_null() {
+            factory3.setHostContext(context);
+        }
+    }
+
     let host_context = host_context::new();
     let host_ptr = host_context.as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null_mut());
     component.initialize(host_ptr);
@@ -226,13 +245,17 @@ unsafe fn build(
     // Controller.
     let (controller, separate) = acquire_controller(&factory, &component);
     let controller = controller.ok_or_else(|| anyhow!("no edit controller"))?;
+    // The two halves stay linked for as long as both live: plugins send
+    // meter and graph data, and more, as messages over this link. The link
+    // goes through the host, which stops it when one half shuts down (see
+    // `connection.rs`).
+    let mut link = None;
     if separate {
         controller.initialize(host_ptr);
         if let (Some(cp_comp), Some(cp_ctrl)) =
             (component.cast::<IConnectionPoint>(), controller.cast::<IConnectionPoint>())
         {
-            cp_comp.connect(cp_ctrl.as_ptr());
-            cp_ctrl.connect(cp_comp.as_ptr());
+            link = Link::open(cp_comp, cp_ctrl);
         }
     }
 
@@ -254,20 +277,6 @@ unsafe fn build(
     controller.setComponentHandler(handler.as_ptr());
     let params = enumerate_params(Some(&controller));
 
-    // Now that params are enumerated, DISCONNECT the controller from the
-    // component. They live on separate threads for the rest of their lives; an
-    // active connection lets one half call into the other while it's being torn
-    // down (the load/unload/preset-change crash). Parameter automation reaches
-    // the processor via inputParameterChanges (host-mediated), not this link.
-    if separate {
-        if let (Some(cp_comp), Some(cp_ctrl)) =
-            (component.cast::<IConnectionPoint>(), controller.cast::<IConnectionPoint>())
-        {
-            cp_comp.disconnect(cp_ctrl.as_ptr());
-            cp_ctrl.disconnect(cp_comp.as_ptr());
-        }
-    }
-
     let alive = Arc::new(Mutex::new(true));
     let state_source = crate::editor::StateSource { component: component.clone(), alive: Arc::clone(&alive) };
     let processor_half = PluginInstance {
@@ -276,6 +285,7 @@ unsafe fn build(
         component: Some(component),
         processor: Some(processor),
         alive,
+        link: link.clone(),
         pending: Vec::new(),
         max_block,
         in_l: vec![0.0; max_block],
@@ -283,7 +293,7 @@ unsafe fn build(
         out_l: vec![0.0; max_block],
         out_r: vec![0.0; max_block],
     };
-    let editor_half = PluginEditor::new(module, host_context, controller, separate, handler, edits, params, name, state_source);
+    let editor_half = PluginEditor::new(module, host_context, controller, separate, handler, edits, params, name, state_source, link);
 
     Ok((processor_half, editor_half))
 }
