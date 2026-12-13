@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+mod cache;
 mod component_handler;
 pub mod editor;
 mod host_context;
@@ -260,9 +261,24 @@ fn inside_via_links(binary: &Path, dirs: &[PathBuf], roots: &[PathBuf]) -> bool 
 
 /// Scan the standard directories for installed VST3 plugins.
 pub fn scan() -> Vec<Plugin> {
+    scan_cached(None)
+}
+
+/// Scan, with a cache file for the slow part.
+///
+/// A plugin with no `moduleinfo.json` must be loaded to read its classes, and
+/// a large plugin takes seconds to load. The cache keeps the classes of each
+/// such binary with its size and change time, so a binary is loaded again only
+/// after it changes. The cache holds names and class ids only; a binary is
+/// still checked by [`trusted_binary`] before Formant loads it into a chain.
+pub fn scan_cached(cache_file: Option<&Path>) -> Vec<Plugin> {
+    let mut cache = cache_file.map(cache::Cache::read).unwrap_or_default();
     let mut out = Vec::new();
     for dir in standard_dirs() {
-        scan_dir(&dir, 1, &mut out);
+        scan_dir(&dir, 1, &mut cache, &mut out);
+    }
+    if let Some(file) = cache_file {
+        cache.write(file);
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     // Two scan roots can reach the same binary (on NixOS the user and system
@@ -277,7 +293,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Recurse `depth` levels into non-bundle subdirectories (e.g. a vendor folder
 /// like `MuseFX/` holding many `.vst3` bundles).
-fn scan_dir(dir: &Path, depth: u32, out: &mut Vec<Plugin>) {
+fn scan_dir(dir: &Path, depth: u32, cache: &mut cache::Cache, out: &mut Vec<Plugin>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -286,13 +302,13 @@ fn scan_dir(dir: &Path, depth: u32, out: &mut Vec<Plugin>) {
         let is_vst3 = path.extension().is_some_and(|x| x == "vst3");
         if path.is_dir() {
             if is_vst3 {
-                out.extend(parse_bundle(&path));
+                out.extend(parse_bundle(&path, cache));
             } else if depth > 0 {
-                scan_dir(&path, depth - 1, out);
+                scan_dir(&path, depth - 1, cache, out);
             }
         } else if is_vst3 && cfg!(windows) {
             // Single-file plugin (the older non-bundle form, Windows only).
-            out.extend(load_plugins(&path, &path));
+            out.extend(load_plugins(&path, &path, cache));
         }
     }
 }
@@ -300,7 +316,7 @@ fn scan_dir(dir: &Path, depth: u32, out: &mut Vec<Plugin>) {
 /// The plugins of a bundle: prefer the cheap `moduleinfo.json`, else load the
 /// binary. One bundle can hold many plugins (LSP ships all of its plugins in
 /// one), so each audio class is its own entry.
-fn parse_bundle(bundle: &Path) -> Vec<Plugin> {
+fn parse_bundle(bundle: &Path, cache: &mut cache::Cache) -> Vec<Plugin> {
     let Some(binary) = find_binary(bundle) else {
         return Vec::new();
     };
@@ -329,23 +345,34 @@ fn parse_bundle(bundle: &Path) -> Vec<Plugin> {
         }
     }
     // No usable metadata - fall back to loading the module.
-    load_plugins(&binary, bundle)
+    load_plugins(&binary, bundle, cache)
 }
 
 /// Discover plugins by loading the module and reading the factory's audio
 /// classes.
-fn load_plugins(binary: &Path, bundle: &Path) -> Vec<Plugin> {
-    load_classes(binary)
+fn load_plugins(binary: &Path, bundle: &Path, cache: &mut cache::Cache) -> Vec<Plugin> {
+    let classes = match cache.get(binary) {
+        Some(classes) => classes,
+        None => {
+            let classes: Vec<cache::CachedClass> = load_classes(binary)
+                .into_iter()
+                .filter(|c| c.category == AUDIO_CLASS)
+                .map(|c| cache::CachedClass { cid_hex: c.cid_hex, name: c.name, vendor: c.vendor, categories: c.sub_categories })
+                .collect();
+            cache.put(binary, classes.clone());
+            classes
+        }
+    };
+    classes
         .into_iter()
-        .filter(|c| c.category == AUDIO_CLASS)
         .map(|c| Plugin {
-            is_instrument: is_instrument(&c.sub_categories),
+            is_instrument: is_instrument(&c.categories),
             name: c.name,
             vendor: c.vendor,
             bundle: bundle.to_path_buf(),
             binary: binary.to_path_buf(),
             cid_hex: c.cid_hex,
-            categories: c.sub_categories,
+            categories: c.categories,
         })
         .collect()
 }
@@ -421,7 +448,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let plugins = parse_bundle(&bundle);
+        let plugins = parse_bundle(&bundle, &mut cache::Cache::default());
         let names: Vec<&str> = plugins.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Flanger", "Chorus", "Many"]);
         assert_eq!(plugins[1].cid_hex, "AA000000000000000000000000000003");

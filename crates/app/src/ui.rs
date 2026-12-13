@@ -38,6 +38,8 @@ pub struct FormantApp {
     new_preset_name: String,
     /// Text typed in the filter box of the VST3 plugin list.
     plugin_filter: String,
+    /// The result of a plugin scan that runs on its own thread.
+    plugin_scan: Option<std::sync::mpsc::Receiver<Vec<formant_vst3::Plugin>>>,
     rebinding: Option<Action>,
     capture_devices: Vec<String>,
     render_devices: Vec<String>,
@@ -125,6 +127,9 @@ impl FormantApp {
             presets: Preset::load_all(),
             new_preset_name: String::new(),
             plugin_filter: String::new(),
+            // After a first scan the cache makes a scan cheap, so the list is
+            // there from the start. The first scan waits for the user.
+            plugin_scan: plugin_scan_cache().filter(|file| file.exists()).map(|_| start_plugin_scan()),
             rebinding: None,
             capture_devices: Vec::new(),
             render_devices: Vec::new(),
@@ -1725,12 +1730,30 @@ self.graph = Graph::default_chain();
         theme::card(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("VST3 PLUGINS").color(theme::CYAN).strong());
-                if ui.button("Scan").clicked() {
-                    self.plugins = formant_vst3::scan();
-                    self.status = format!("found {} plugins", self.plugins.len());
+                // The scan loads plugins to read their names, which can take many
+                // seconds, so it runs on its own thread.
+                let scanning = self.plugin_scan.is_some();
+                if ui.add_enabled(!scanning, egui::Button::new(if scanning { "Scanning..." } else { "Scan" })).clicked() {
+                    self.plugin_scan = Some(start_plugin_scan());
                 }
             });
-            if self.plugins.is_empty() {
+            if let Some(result) = self.plugin_scan.as_ref().map(|rx| rx.try_recv()) {
+                match result {
+                    Ok(plugins) => {
+                        self.plugins = plugins;
+                        self.status = format!("found {} plugins", self.plugins.len());
+                        self.plugin_scan = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.status = "the plugin scan stopped with an error".into();
+                        self.plugin_scan = None;
+                    }
+                }
+            }
+            if self.plugin_scan.is_some() {
+                ui.label(RichText::new("looking for plugins. The first scan can take a while.").color(theme::MUTED).small());
+            } else if self.plugins.is_empty() {
                 ui.label(RichText::new("press Scan to list installed plugins").color(theme::MUTED).small());
             }
             // One file can hold hundreds of plugins, so the list has a filter.
@@ -2111,6 +2134,20 @@ self.graph = preset.graph.clone();
 
 /// A segmented LED-style level meter (cyan at low, ember toward the top).
 /// A pill-style tab button with a clear active state + accent underline.
+/// Where the plugin scan keeps what it learned from loading plugins.
+fn plugin_scan_cache() -> Option<std::path::PathBuf> {
+    formant_core::paths::data_dir().map(|dir| dir.join("vst3-scan-cache.tsv"))
+}
+
+/// Scan for plugins on a new thread. The list arrives on the receiver.
+fn start_plugin_scan() -> std::sync::mpsc::Receiver<Vec<formant_vst3::Plugin>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(formant_vst3::scan_cached(plugin_scan_cache().as_deref()));
+    });
+    rx
+}
+
 fn tab_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(94.0, 30.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, format!("{label} tab")));
