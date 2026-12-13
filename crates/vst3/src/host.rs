@@ -15,7 +15,7 @@ use vst3::ComPtr;
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessor, IAudioProcessorTrait, IComponent,
     IComponentTrait, IComponent_iid, IConnectionPoint, IEditController,
-    IEditControllerTrait, IEditController_iid, ParameterInfo, ProcessData, ProcessSetup,
+    IEditControllerTrait, IEditController_iid, ParameterInfo, ProcessContext, ProcessData, ProcessSetup,
 };
 use vst3::Steinberg::{
     kResultOk, FUnknown, IPluginBaseTrait, IPluginFactory, IPluginFactory3, IPluginFactory3Trait, IPluginFactoryTrait,
@@ -47,6 +47,9 @@ const K_INPUT: i32 = 0;
 const K_OUTPUT: i32 = 1;
 const T_TRUE: u8 = 1;
 const T_FALSE: u8 = 0;
+const TRANSPORT_BPM: f64 = 120.0;
+/// kPlaying, kProjectTimeMusicValid, kTempoValid, kTimeSigValid, kContTimeValid.
+const TRANSPORT_FLAGS: u32 = 2 | 512 | 1024 | 8192 | 131_072;
 
 /// The processor half - runs on the audio thread.
 pub struct PluginInstance {
@@ -63,6 +66,9 @@ pub struct PluginInstance {
     link: Option<Arc<Link>>,
     pending: Vec<(u32, f64)>,
     max_block: usize,
+    sample_rate: f64,
+    /// Samples processed so far: the clock of the transport plugins see.
+    samples_done: i64,
     in_l: Vec<f32>,
     in_r: Vec<f32>,
     out_l: Vec<f32>,
@@ -122,6 +128,18 @@ impl PluginInstance {
                 silenceFlags: 0,
                 __field0: AudioBusBuffers__type0 { channelBuffers32: out_ptrs.as_mut_ptr() },
             };
+            // A voice chain has no song, but plugins that follow the host
+            // tempo (delays, LFOs) need a transport to follow. They get one
+            // that always plays at 120 BPM in 4/4.
+            let mut context: ProcessContext = std::mem::zeroed();
+            context.state = TRANSPORT_FLAGS;
+            context.sampleRate = self.sample_rate;
+            context.projectTimeSamples = self.samples_done;
+            context.continousTimeSamples = self.samples_done;
+            context.tempo = TRANSPORT_BPM;
+            context.projectTimeMusic = self.samples_done as f64 / self.sample_rate * TRANSPORT_BPM / 60.0;
+            context.timeSigNumerator = 4;
+            context.timeSigDenominator = 4;
             let mut data = ProcessData {
                 processMode: K_REALTIME,
                 symbolicSampleSize: K_SAMPLE32,
@@ -134,10 +152,11 @@ impl PluginInstance {
                 outputParameterChanges: ptr::null_mut(),
                 inputEvents: ptr::null_mut(),
                 outputEvents: ptr::null_mut(),
-                processContext: ptr::null_mut(),
+                processContext: &mut context,
             };
             processor.process(&mut data) == kResultOk
         };
+        self.samples_done += n as i64;
 
         self.pending.clear();
         drop(changes);
@@ -288,6 +307,8 @@ unsafe fn build(
         link: link.clone(),
         pending: Vec::new(),
         max_block,
+        sample_rate,
+        samples_done: 0,
         in_l: vec![0.0; max_block],
         in_r: vec![0.0; max_block],
         out_l: vec![0.0; max_block],

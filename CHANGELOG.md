@@ -5,6 +5,29 @@ Changelog. The project uses semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Node editor: the Delete key removes the selected node, and a right-click on
+  a node gives a menu to bypass it, remove its input wires or delete it.
+- VST3 plugins get a host transport that plays at 120 BPM, for plugins that
+  follow the host tempo.
+
+### Changed
+
+- The VST3 plugin scan runs in the background, so the window stays usable.
+  Formant remembers what it learned, so a scan after the first one is fast,
+  and the plugin list is there when Formant starts.
+- A new node goes to the middle of the node editor view, clear of other nodes.
+
+### Fixed
+
+- Plugins that send data between their two halves, such as the LSP plugins,
+  now show their meters and graphs. Formant did not give them the message
+  objects they need and cut the link between the halves.
+- A new node was put out of view when the node editor was zoomed.
+- The Inspector changed width when a plugin had long parameter names.
+- A plugin that was removed from the chain was shut down on the audio thread.
+
 ## [1.2.1]
 
 ### Added

@@ -14,7 +14,9 @@ the right. A node that has no path to the Output is not heard.
 ## Nodes
 
 - **Add a node:** click its name under **Add node** in the Inspector.
-- **Remove a node:** select it and click **Delete node**.
+- **Remove a node:** select it and press Delete, or click **Delete node**.
+- **Use the node menu:** right-click a node to bypass it, remove its input
+  wires or delete it.
 - **Undo and redo:** the two buttons, or Ctrl+Z and Ctrl+Y.
 - **Reset to default chain** replaces the chain with the Standard Vocal chain.
 
