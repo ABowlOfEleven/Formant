@@ -55,9 +55,85 @@ const K_INPUT: i32 = 0;
 const K_OUTPUT: i32 = 1;
 const T_TRUE: u8 = 1;
 const T_FALSE: u8 = 0;
-const TRANSPORT_BPM: f64 = 120.0;
-/// kPlaying, kProjectTimeMusicValid, kTempoValid, kTimeSigValid, kContTimeValid.
-const TRANSPORT_FLAGS: u32 = 2 | 512 | 1024 | 8192 | 131_072;
+/// The tempo a plugin gets until the host sets one.
+pub const DEFAULT_TEMPO_BPM: f64 = 120.0;
+/// The tempo range [`Transport::set_tempo`] accepts.
+pub const TEMPO_RANGE_BPM: std::ops::RangeInclusive<f64> = 20.0..=300.0;
+/// kPlaying, kProjectTimeMusicValid, kBarPositionValid, kTempoValid,
+/// kTimeSigValid, kContTimeValid.
+const TRANSPORT_FLAGS: u32 = 2 | 512 | 2048 | 1024 | 8192 | 131_072;
+/// Quarter notes in one 4/4 bar.
+const BAR_QUARTERS: f64 = 4.0;
+
+/// The transport plugins see: it always plays, in 4/4, at a tempo the host
+/// can change. The musical position is kept as a running count of quarter
+/// notes, so a tempo change does not make it jump.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transport {
+    tempo: f64,
+    /// Samples processed so far.
+    samples: i64,
+    /// Quarter notes played so far.
+    quarters: f64,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Self { tempo: DEFAULT_TEMPO_BPM, samples: 0, quarters: 0.0 }
+    }
+}
+
+impl Transport {
+    /// Set the tempo in BPM, clamped to [`TEMPO_RANGE_BPM`]. The position
+    /// does not change; the next blocks advance at the new tempo.
+    pub fn set_tempo(&mut self, bpm: f64) {
+        let bpm = if bpm.is_finite() { bpm } else { DEFAULT_TEMPO_BPM };
+        self.tempo = bpm.clamp(*TEMPO_RANGE_BPM.start(), *TEMPO_RANGE_BPM.end());
+    }
+
+    pub fn tempo(&self) -> f64 {
+        self.tempo
+    }
+
+    /// Samples processed so far.
+    pub fn samples(&self) -> i64 {
+        self.samples
+    }
+
+    /// The position in quarter notes at the start of the next block.
+    pub fn quarters(&self) -> f64 {
+        self.quarters
+    }
+
+    /// The start of the current bar, in quarter notes.
+    pub fn bar_start(&self) -> f64 {
+        (self.quarters / BAR_QUARTERS).floor() * BAR_QUARTERS
+    }
+
+    /// Move the position on by one block of `n` samples at the current tempo.
+    pub fn advance(&mut self, n: usize, sample_rate: f64) {
+        self.samples += n as i64;
+        if sample_rate > 0.0 {
+            self.quarters += n as f64 / sample_rate * self.tempo / 60.0;
+        }
+    }
+
+    /// The VST3 process context for the block that starts now.
+    fn context(&self, sample_rate: f64) -> ProcessContext {
+        // SAFETY: ProcessContext is plain data; all zero is a valid value.
+        let mut context: ProcessContext = unsafe { std::mem::zeroed() };
+        context.state = TRANSPORT_FLAGS;
+        context.sampleRate = sample_rate;
+        context.projectTimeSamples = self.samples;
+        context.continousTimeSamples = self.samples;
+        context.projectTimeMusic = self.quarters;
+        context.barPositionMusic = self.bar_start();
+        context.tempo = self.tempo;
+        context.timeSigNumerator = 4;
+        context.timeSigDenominator = 4;
+        context
+    }
+}
 
 /// The channel layout a plugin agreed to at load time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,8 +245,8 @@ pub struct PluginInstance {
     pending: Vec<(u32, f64)>,
     max_block: usize,
     sample_rate: f64,
-    /// Samples processed so far: the clock of the transport plugins see.
-    samples_done: i64,
+    /// The transport plugins see: tempo and position.
+    transport: Transport,
     layout: Layout,
     inputs: BusSet,
     outputs: BusSet,
@@ -199,6 +275,17 @@ impl PluginInstance {
     /// Queue a normalized (0..1) parameter edit; delivered on the next block.
     pub fn set_param(&mut self, id: u32, value: f64) {
         self.pending.push((id, value.clamp(0.0, 1.0)));
+    }
+
+    /// Set the host tempo in BPM (clamped to [`TEMPO_RANGE_BPM`]). Applies
+    /// from the next block. The musical position stays continuous.
+    pub fn set_tempo(&mut self, bpm: f64) {
+        self.transport.set_tempo(bpm);
+    }
+
+    /// The host tempo in BPM.
+    pub fn tempo(&self) -> f64 {
+        self.transport.tempo()
     }
 
     /// The channel layout the plugin agreed to.
@@ -289,16 +376,8 @@ impl PluginInstance {
         let ok = unsafe {
             // A voice chain has no song, but plugins that follow the host
             // tempo (delays, LFOs) need a transport to follow. They get one
-            // that always plays at 120 BPM in 4/4.
-            let mut context: ProcessContext = std::mem::zeroed();
-            context.state = TRANSPORT_FLAGS;
-            context.sampleRate = self.sample_rate;
-            context.projectTimeSamples = self.samples_done;
-            context.continousTimeSamples = self.samples_done;
-            context.tempo = TRANSPORT_BPM;
-            context.projectTimeMusic = self.samples_done as f64 / self.sample_rate * TRANSPORT_BPM / 60.0;
-            context.timeSigNumerator = 4;
-            context.timeSigDenominator = 4;
+            // that always plays in 4/4 at the tempo the host set.
+            let mut context = self.transport.context(self.sample_rate);
             let mut data = ProcessData {
                 processMode: K_REALTIME,
                 symbolicSampleSize: K_SAMPLE32,
@@ -315,7 +394,7 @@ impl PluginInstance {
             };
             processor.process(&mut data) == kResultOk
         };
-        self.samples_done += n as i64;
+        self.transport.advance(n, self.sample_rate);
 
         self.pending.clear();
         drop(changes);
@@ -461,7 +540,7 @@ unsafe fn build(
         pending: Vec::new(),
         max_block,
         sample_rate,
-        samples_done: 0,
+        transport: Transport::default(),
         layout,
         inputs: BusSet::new(&in_channels, main_in, max_block),
         outputs: BusSet::new(&out_channels, main_out, max_block),
@@ -620,4 +699,59 @@ unsafe fn audio_class(factory: &ComPtr<IPluginFactory>, class: Option<&str>) -> 
 fn cstr(buf: &[std::ffi::c_char]) -> String {
     let bytes: Vec<u8> = buf.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: f64 = 48_000.0;
+
+    #[test]
+    fn the_position_advances_at_the_tempo() {
+        let mut t = Transport::default();
+        assert_eq!(t.tempo(), DEFAULT_TEMPO_BPM);
+        // One second at 120 BPM is two quarter notes.
+        t.advance(48_000, RATE);
+        assert!((t.quarters() - 2.0).abs() < 1e-9);
+        assert_eq!(t.samples(), 48_000);
+    }
+
+    #[test]
+    fn a_tempo_change_keeps_the_position_continuous() {
+        let mut t = Transport::default();
+        t.advance(48_000, RATE);
+        let before = t.quarters();
+        t.set_tempo(60.0);
+        // The change itself does not move the position.
+        assert_eq!(t.quarters(), before);
+        // The next second adds one quarter note, at the new tempo.
+        t.advance(48_000, RATE);
+        assert!((t.quarters() - (before + 1.0)).abs() < 1e-9);
+        assert_eq!(t.samples(), 96_000);
+    }
+
+    #[test]
+    fn the_tempo_is_clamped() {
+        let mut t = Transport::default();
+        t.set_tempo(1.0);
+        assert_eq!(t.tempo(), *TEMPO_RANGE_BPM.start());
+        t.set_tempo(10_000.0);
+        assert_eq!(t.tempo(), *TEMPO_RANGE_BPM.end());
+        t.set_tempo(f64::NAN);
+        assert_eq!(t.tempo(), DEFAULT_TEMPO_BPM);
+    }
+
+    #[test]
+    fn the_context_has_the_bar_start() {
+        let mut t = Transport::default();
+        // 2.5 seconds at 120 BPM: 5 quarter notes, in the second bar.
+        t.advance(120_000, RATE);
+        let c = t.context(RATE);
+        assert!((c.projectTimeMusic - 5.0).abs() < 1e-9);
+        assert_eq!(c.barPositionMusic, 4.0);
+        assert_eq!(c.tempo, 120.0);
+        assert_eq!(c.projectTimeSamples, 120_000);
+        assert_ne!(c.state & 2048, 0, "bar position valid");
+    }
 }

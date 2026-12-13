@@ -19,6 +19,8 @@ enum EffectCommand {
     Install { id: NodeId, effect: Box<dyn AudioEffect> },
     Remove { id: NodeId },
     SetParam { id: NodeId, param: u32, value: f64 },
+    /// The host tempo in BPM for all plugins.
+    SetTempo { bpm: f64 },
     PlaySound { id: u64, data: formant_core::soundboard::SoundData, gain: f32 },
     StopSounds,
 }
@@ -73,6 +75,8 @@ impl Engine {
         let (retired_tx, retired_rx) = mpsc::channel::<Box<dyn AudioEffect>>();
 
         let mut processor = GraphProcessor::new(&initial_graph);
+        // Plugins installed after the start get this tempo too.
+        processor.set_tempo(config.plugin_tempo());
         let mut loudness = formant_core::dsp::Loudness::new(formant_core::SAMPLE_RATE);
         let cb_graph = Arc::clone(&graph);
         let cb_dirty = Arc::clone(&graph_dirty);
@@ -109,6 +113,7 @@ impl Engine {
                     EffectCommand::SetParam { id, param, value } => {
                         processor.set_effect_param(id, param, value)
                     }
+                    EffectCommand::SetTempo { bpm } => processor.set_tempo(bpm),
                     EffectCommand::PlaySound { id, data, gain } => sounds.play(id, data, gain),
                     EffectCommand::StopSounds => sounds.stop_all(),
                 }
@@ -239,6 +244,12 @@ impl Engine {
     /// Set a VST node's normalized parameter value.
     pub fn set_effect_param(&self, id: NodeId, param: u32, value: f64) {
         let _ = self.effect_tx.send(EffectCommand::SetParam { id, param, value });
+    }
+
+    /// Set the host tempo in BPM that all plugins follow, now and when they
+    /// are installed later.
+    pub fn set_plugin_tempo(&self, bpm: f64) {
+        let _ = self.effect_tx.send(EffectCommand::SetTempo { bpm });
     }
 
     /// Play a soundboard sound. A second call with the same id starts the

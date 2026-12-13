@@ -18,8 +18,11 @@ Changelog. The project uses semantic versioning.
   the signal to the left or the right. With them you can give the left and the
   right side their own effects. This is optional: a normal chain does not
   change.
-- VST3 plugins get a host transport that plays at 120 BPM, for plugins that
-  follow the host tempo.
+- VST3 plugins get a host transport, for plugins that follow the host tempo
+  (synced delays, LFOs). Set the tempo with **Tempo** in the VST3 plugins card
+  of the Inspector. The default is 120 BPM, and Formant saves the value.
+- A `tempo_test` example in the VST3 crate measures if a plugin follows the
+  host tempo.
 - Stereo VST3 plugins: a plugin with a stereo output now makes the signal
   stereo, as the stereo reverb and chorus do. The node shows if the plugin is
   mono or stereo, and the Inspector shows its inputs and outputs.

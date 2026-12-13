@@ -35,7 +35,7 @@ mod window;
 mod window;
 
 pub use editor::{pump, PluginEditor};
-pub use host::{Layout, ParamDesc, PluginInstance};
+pub use host::{Layout, ParamDesc, PluginInstance, Transport, DEFAULT_TEMPO_BPM, TEMPO_RANGE_BPM};
 pub use stream::{from_hex, to_hex, PluginState, MAX_STATE_BYTES};
 
 /// A factory class as read from a loaded module.

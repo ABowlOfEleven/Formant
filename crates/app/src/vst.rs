@@ -42,6 +42,10 @@ impl AudioEffect for VstEffect {
         self.instance.set_param(id, value);
     }
 
+    fn set_tempo(&mut self, bpm: f64) {
+        self.instance.set_tempo(bpm);
+    }
+
     fn process_stereo(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;

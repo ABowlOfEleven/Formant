@@ -1997,6 +1997,28 @@ self.graph = Graph::default_chain();
                     self.plugin_scan = Some(start_plugin_scan());
                 }
             });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Tempo").small());
+                let range = formant_core::config::PLUGIN_TEMPO_RANGE_BPM;
+                let tempo = egui::DragValue::new(&mut self.config.plugin_tempo_bpm)
+                    .range(range)
+                    .speed(0.5)
+                    .fixed_decimals(1)
+                    .suffix(" BPM");
+                let response = ui.add(tempo).on_hover_text(
+                    "The host tempo that plugins follow. Delays, LFOs and other effects that sync to the host \
+                     tempo use it. Plugins that do not sync to the tempo ignore it.",
+                );
+                // The plugins follow the drag at once. The file is written
+                // one time, when the drag or the typing ends.
+                if response.changed() {
+                    self.config.set_plugin_tempo(self.config.plugin_tempo_bpm);
+                    self.engine.set_plugin_tempo(self.config.plugin_tempo());
+                }
+                if response.drag_stopped() || response.lost_focus() {
+                    let _ = self.config.save();
+                }
+            });
             if let Some(result) = self.plugin_scan.as_ref().map(|rx| rx.try_recv()) {
                 match result {
                     Ok(plugins) => {

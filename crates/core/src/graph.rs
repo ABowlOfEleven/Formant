@@ -262,6 +262,10 @@ pub trait AudioEffect: Send {
     /// Set a normalized (0..1) plugin parameter. No-op for built-ins.
     fn set_param(&mut self, _id: u32, _value: f64) {}
 
+    /// Set the host tempo in BPM, for effects that follow it. No-op for
+    /// built-ins.
+    fn set_tempo(&mut self, _bpm: f64) {}
+
     /// Process a stereo block. All four slices have the same length. The
     /// default runs [`Self::process`] on the mean of both sides and sends the
     /// result to both sides, so a mono effect needs nothing more.
@@ -1951,6 +1955,8 @@ pub struct GraphProcessor {
     procs_right: HashMap<NodeId, NodeProc>,
     /// Host-supplied effects for `Vst3` nodes (installed via the handoff).
     effects: HashMap<NodeId, Box<dyn AudioEffect>>,
+    /// Host tempo in BPM, given to each effect. See [`Self::set_tempo`].
+    tempo: f64,
     kinds: HashMap<NodeId, NodeKind>,
     /// Topological execution order over all nodes.
     order: Vec<NodeId>,
@@ -1988,6 +1994,7 @@ impl GraphProcessor {
             procs: HashMap::new(),
             procs_right: HashMap::new(),
             effects: HashMap::new(),
+            tempo: crate::config::DEFAULT_PLUGIN_TEMPO_BPM,
             kinds: HashMap::new(),
             order: Vec::new(),
             upstreams: HashMap::new(),
@@ -2016,7 +2023,8 @@ impl GraphProcessor {
     /// Returns the effect that was there, if any. The caller decides where it
     /// is dropped: dropping a plugin shuts it down and frees memory, which
     /// does not belong on the audio thread.
-    pub fn install_effect(&mut self, id: NodeId, effect: Box<dyn AudioEffect>) -> Option<Box<dyn AudioEffect>> {
+    pub fn install_effect(&mut self, id: NodeId, mut effect: Box<dyn AudioEffect>) -> Option<Box<dyn AudioEffect>> {
+        effect.set_tempo(self.tempo);
         let old = self.effects.insert(id, effect);
         // A stereo plugin makes the signal after it stereo.
         self.update_width();
@@ -2036,6 +2044,23 @@ impl GraphProcessor {
         if let Some(effect) = self.effects.get_mut(&node) {
             effect.set_param(param, value);
         }
+    }
+
+    /// Set the host tempo in BPM for every installed effect, and for each
+    /// effect installed later.
+    pub fn set_tempo(&mut self, bpm: f64) {
+        if bpm == self.tempo {
+            return;
+        }
+        self.tempo = bpm;
+        for effect in self.effects.values_mut() {
+            effect.set_tempo(bpm);
+        }
+    }
+
+    /// The host tempo in BPM that effects get.
+    pub fn tempo(&self) -> f64 {
+        self.tempo
     }
 
     /// Reconcile the runtime with an edited graph: add/remove node processors,
@@ -2417,6 +2442,54 @@ mod tests {
         proc.remove_effect(vst);
         proc.process(&input, &mut output);
         assert_eq!(output, input);
+    }
+
+    #[test]
+    fn effects_get_the_tempo_now_and_when_installed_later() {
+        use std::sync::{Arc, Mutex};
+        struct Tempo(Arc<Mutex<Vec<f64>>>);
+        impl AudioEffect for Tempo {
+            fn process(&mut self, input: &[f32], output: &mut [f32]) {
+                output.copy_from_slice(input);
+            }
+            fn set_tempo(&mut self, bpm: f64) {
+                self.0.lock().unwrap().push(bpm);
+            }
+        }
+        let vst3 = || NodeParams::Vst3 {
+            binary: "x".into(),
+            class: String::new(),
+            name: "Test".into(),
+            params: Vec::new(),
+            state: Default::default(),
+            mono: false,
+        };
+        let mut g = Graph { nodes: Vec::new(), connections: Vec::new(), next_id: 1 };
+        let inp = g.add_node(NodeParams::Input, [0.0, 0.0]);
+        let a = g.add_node(vst3(), [1.0, 0.0]);
+        let b = g.add_node(vst3(), [2.0, 0.0]);
+        let out = g.add_node(NodeParams::Output, [3.0, 0.0]);
+        g.connect(inp, a);
+        g.connect(a, b);
+        g.connect(b, out);
+
+        let mut proc = GraphProcessor::new(&g);
+        assert_eq!(proc.tempo(), crate::config::DEFAULT_PLUGIN_TEMPO_BPM);
+        let seen_a = Arc::new(Mutex::new(Vec::new()));
+        proc.install_effect(a, Box::new(Tempo(Arc::clone(&seen_a))));
+        // An effect gets the current tempo when it is installed.
+        assert_eq!(*seen_a.lock().unwrap(), vec![120.0]);
+
+        proc.set_tempo(90.0);
+        assert_eq!(*seen_a.lock().unwrap(), vec![120.0, 90.0]);
+        // The same tempo again is not sent again.
+        proc.set_tempo(90.0);
+        assert_eq!(seen_a.lock().unwrap().len(), 2);
+
+        // An effect installed later gets the tempo set before it.
+        let seen_b = Arc::new(Mutex::new(Vec::new()));
+        proc.install_effect(b, Box::new(Tempo(Arc::clone(&seen_b))));
+        assert_eq!(*seen_b.lock().unwrap(), vec![90.0]);
     }
 
     #[test]
